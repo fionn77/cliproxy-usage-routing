@@ -411,15 +411,15 @@ var page = template.Must(template.New("page").Funcs(template.FuncMap{
  --control:#fff;--control-border:#c8c7c2;
  --fill:#2a78d6;--accent:#2a78d6;--accent-wash:rgba(42,120,214,.08);
  --good:#0ca30c;--warning:#fab219;--serious:#ec835a;--critical:#d03b3b;--neutral:#898781;
- --ahead:#1d7a3a;--behind:#cf3a3a}
+ --behind:#cf3a3a}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;
  --ink:#f0efec;--ink2:#c3c2b7;--muted:#aaa89f;--line:rgba(255,255,255,.10);--card:rgba(255,255,255,.03);--track:#2c2c2a;
  --control:#242421;--control-border:#55554e;
- --fill:#3987e5;--accent:#3987e5;--accent-wash:rgba(57,135,229,.10);--ahead:#23843f;--behind:#d94343}}
+ --fill:#3987e5;--accent:#3987e5;--accent-wash:rgba(57,135,229,.10);--behind:#d94343}}
 :root[data-theme=dark]{color-scheme:dark;
  --ink:#f0efec;--ink2:#c3c2b7;--muted:#aaa89f;--line:rgba(255,255,255,.10);--card:rgba(255,255,255,.03);--track:#2c2c2a;
  --control:#242421;--control-border:#55554e;
- --fill:#3987e5;--accent:#3987e5;--accent-wash:rgba(57,135,229,.10);--ahead:#23843f;--behind:#d94343}
+ --fill:#3987e5;--accent:#3987e5;--accent-wash:rgba(57,135,229,.10);--behind:#d94343}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);margin:0;padding:20px 24px 32px;background:transparent}
@@ -484,7 +484,7 @@ form.rename .why{flex-basis:100%;font-size:12px;color:var(--critical)}
 .fills{position:absolute;inset:0;border-radius:inherit;overflow:hidden}
 .bar{height:100%;background:var(--fill)}
 .reserve{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--track) 62%,transparent)}
-.gap{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--track) 0 3px,var(--ahead) 3px 6px)}
+.gap{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--track) 0 3px,var(--fill) 3px 6px)}
 .gap.over{background:repeating-linear-gradient(135deg,var(--behind) 0 3px,var(--track) 3px 6px)}
 .bartip{position:fixed;z-index:30;max-width:260px;padding:6px 9px;border-radius:6px;background:#1d1d1b;color:#f0efec;font-size:12px;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none;transform:translate(-50%,calc(-100% - 8px))}
 .bartip b{font-weight:650}

@@ -21,7 +21,7 @@ BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 INK, MUTED, LINE = (240, 239, 236), (170, 168, 159), (255, 255, 255, 26)
 BG, CARD, TRACK = (28, 28, 28, 255), (34, 34, 33, 255), (44, 44, 42)
 BLUE, CLAUDE, CRITICAL = (57, 135, 229), (217, 119, 87), (208, 59, 59)
-BEHIND, AHEAD = (217, 67, 67, 255), (35, 132, 63, 255)   # pace stripes, as on the Usage routing page
+BEHIND = (217, 67, 67, 255)     # over-pace stripes, as on the Usage routing page
 
 
 def font(size: float, bold: bool = False):
@@ -67,9 +67,9 @@ def meter(img, d, x, y, w, label, left, reset, even, limit, fill, now) -> int:
             a, b = sorted((pct, t))
             box = (int(x + w * a / 100), top, int(x + w * b / 100), top + h)
             if box[2] > box[0]:
-                # Pure red (over pace) or green (under pace, to spare) stripes against the track colour.
+                # Red (over pace) or bar-coloured (under pace, to spare) stripes against the track colour.
                 d.rectangle(box, fill=TRACK)
-                img.alpha_composite(stripes((box[2] - box[0], h), BEHIND if pct < t else AHEAD), (box[0], box[1]))
+                img.alpha_composite(stripes((box[2] - box[0], h), BEHIND if pct < t else (*fill, 255)), (box[0], box[1]))
     if limit is not None:
         lx = x + w * limit / 100
         d.rectangle([lx - S, top - 4 * S, lx + S, top + h + 4 * S], fill=CRITICAL)

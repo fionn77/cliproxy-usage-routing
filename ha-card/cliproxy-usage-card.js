@@ -10,7 +10,7 @@
  *   providers: [claude, codex]           # optional; default all, in this order
  *   link: https://...                    # optional; default the status_url the controller publishes
  */
-const VERSION = "1.3.1";
+const VERSION = "1.3.2";
 const ORDER = ["claude", "codex"];
 const PACE = {
   exhausted: ["Limit reached: no allowance left until this window resets", '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>'],
@@ -116,7 +116,7 @@ ha-card{padding:16px 16px 18px;font-size:14px;line-height:1.45}
 .fills{position:absolute;inset:0;border-radius:inherit;overflow:hidden}
 .bar{height:100%;background:var(--fill)}
 .reserve{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--cp-track) 62%,transparent)}
-.gap{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--cp-track) 0 3px,var(--cp-ahead) 3px 6px)}
+.gap{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--cp-track) 0 3px,var(--fill) 3px 6px)}
 .gap.over{background:repeating-linear-gradient(135deg,var(--cp-behind) 0 3px,var(--cp-track) 3px 6px)}
 .mark{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--critical);transform:translateX(-1px)}
 .when{font-size:12px;color:var(--muted)}
@@ -186,7 +186,7 @@ class CliproxyUsageCard extends HTMLElement {
     }).join("");
     const link = this.config.link || this.accounts().map((a) => a.attributes.status_url).find(Boolean);
     this.shadowRoot.innerHTML = `<style>${STYLE}
-:host{--cp-ahead:${dark ? "#23843f" : "#1d7a3a"};--cp-behind:${dark ? "#d94343" : "#cf3a3a"};--cp-blue:${dark ? "#3987e5" : "#2a78d6"};--cp-track:${dark ? "#2c2c2a" : "#e1e0d9"};--cp-card:${dark ? "rgba(255,255,255,.03)" : "rgba(0,0,0,.015)"};--cp-wash:${dark ? "rgba(57,135,229,.10)" : "rgba(42,120,214,.08)"}}</style>
+:host{--cp-behind:${dark ? "#d94343" : "#cf3a3a"};--cp-blue:${dark ? "#3987e5" : "#2a78d6"};--cp-track:${dark ? "#2c2c2a" : "#e1e0d9"};--cp-card:${dark ? "rgba(255,255,255,.03)" : "rgba(0,0,0,.015)"};--cp-wash:${dark ? "rgba(57,135,229,.10)" : "rgba(42,120,214,.08)"}}</style>
 <ha-card><div class="top"><h1>${esc(this.config.title)}</h1><span class="sub">${checkedAt ? `checked ${esc(clock(checked.state, now))}` : ""}</span>
 ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener" title="Open Usage routing"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3m-2 16H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7h-2z"/></svg></a>` : ""}</div>
 ${stale ? '<p class="warn">Usage data is more than 15 minutes old; the proxy controller may be stopped.</p>' : ""}

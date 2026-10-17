@@ -160,7 +160,7 @@ and `weekly_choice` in the policy.
 
 Bars are solid for usage left. The stretch between usage left and even pace
 (the share of the window's time still to run) is striped: red on the empty
-track when over pace (used faster than even), dark green over the fill when
+track when over pace (used faster than even), in the bar's own colour when
 under pace (usage to spare). Gaps under two
 points are not drawn. The fill below an enabled limit (the reserve the
 account cannot use) is faded and follows the limit line while it is dragged.
