@@ -43,8 +43,8 @@ func TestRenderEscapesAndHighlightsSelected(t *testing.T) {
 			t.Fatalf("redundant display %q", old)
 		}
 	}
-	if !strings.Contains(out, "Priority <b>1</b>") {
-		t.Fatal("ordinal rank missing")
+	if strings.Contains(out, `class="rank"`) || strings.Contains(out, `class="grip"`) {
+		t.Fatal("cards no longer carry a priority or a drag handle")
 	}
 	if strings.Contains(out, "more than 15 minutes old") {
 		t.Fatal("fresh status shown as stale")
@@ -54,25 +54,31 @@ func TestRenderEscapesAndHighlightsSelected(t *testing.T) {
 func TestOrderEditorsAndReserveZone(t *testing.T) {
 	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
 	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
-		Providers: []provider{{Name: "claude", FirstChoiceField: "first_choice_claude", ManualOrder: true,
-			Choices: []string{"claude-gmail", "claude-work"},
+		Providers: []provider{{Name: "claude", FirstChoiceField: "first_choice_claude", WeeklyChoiceField: "weekly_choice_claude",
+			ManualOrder: true, Choices: []string{"claude-gmail", "claude-work"},
+			Orders: []orderList{
+				{Label: "5-hour window", Field: "first_choice_claude", Tiers: [][]orderItem{{{Account: "claude-gmail", Chosen: true}}, {{Account: "claude-work", State: "low 5h"}}}},
+				{Label: "Weekly", Field: "weekly_choice_claude", Tiers: [][]orderItem{{{Account: "claude-gmail"}, {Account: "claude-work"}}}}},
 			Accounts: []account{
 				{Account: "claude-gmail", Enabled: true, Position: 1,
 					FiveLimit: limitControl{Field: "f", PctField: "fp", On: true, Value: 15}},
 				{Account: "claude-work", Enabled: true, Position: 2}}}}})
 	out := string(render(loadStatus(path, now)))
 	for _, want := range []string{
-		`data-order-field="first_choice_claude"`, `data-choices="claude-gmail,claude-work"`,
-		`class="prio" type="number" min="1" max="2" step="1" value="2"`, `class="grip"`,
-		`class="link order-reset" data-order-field="first_choice_claude"`,
+		`class="orders" data-choices="claude-gmail,claude-work"`,
+		`data-order-field="first_choice_claude"`, `data-order-field="weekly_choice_claude"`,
+		`class="chip chosen" data-key="claude-gmail"`, `claude-work <small>low 5h</small>`,
+		`<div class="tier shared" data-key="place-1"><span class="place">1</span>`,
+		`<span class="place">2</span>`,
+		`class="link order-reset" data-order-fields="first_choice_claude,weekly_choice_claude"`,
 		`<span class="select"><select id="refresh-interval"`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q", want)
 		}
 	}
-	if strings.Contains(out, "first-choice") {
-		t.Fatal("old first-choice dropdown still rendered")
+	if strings.Contains(out, "first-choice") || strings.Contains(out, `class="prio"`) {
+		t.Fatal("old order editors still rendered")
 	}
 }
 

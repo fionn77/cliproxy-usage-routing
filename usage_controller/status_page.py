@@ -176,6 +176,36 @@ def scrub(text: str, names: dict) -> str:
     return EMAIL.sub("(hidden)", text)
 
 
+ORDER_LISTS = (("first_choice", "5-hour window"), ("weekly_choice", "Weekly"))
+
+
+def list_state(card: dict) -> str:
+    """Short availability note beside an account in the order lists."""
+    if card["stopped"]:
+        return "paused at limit"
+    if not card["enabled"]:
+        return "off"
+    return {"low-5h": "low 5h", "exhausted": "used up", "cooling": "cooling down"}.get(card["class"], "")
+
+
+def order_lists(policy: dict, provider: str, cards: list[dict]) -> list[dict]:
+    """Both order lists as places of accounts, for the page's drag editors.
+    Accounts missing from a list share the place after the listed ones."""
+    out = []
+    for key, label in ORDER_LISTS:
+        tiers = [[a for a in tier if any(c["account"] == a for c in cards)] for tier in policy_mod.order_of(policy, provider, key)]
+        tiers = [tier for tier in tiers if tier]
+        listed = {a for tier in tiers for a in tier}
+        rest = [c["account"] for c in cards if c["account"] not in listed]
+        if rest:
+            tiers.append(rest)
+        by_name = {c["account"]: c for c in cards}
+        out.append({"label": label, "field": f"{key}_{provider}",
+                    "tiers": [[{"account": a, "chosen": by_name[a]["preferred"], "state": list_state(by_name[a])}
+                               for a in tier] for tier in tiers]})
+    return out
+
+
 def build(report: dict, policy: dict, settings_source: str) -> dict:
     now = datetime.fromisoformat(report["at"])
     names = {row["name"]: display_name(row) for row in report["accounts"]}
@@ -217,13 +247,15 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                 "reasons": [scrub(r, names) for r in row["reasons"]],
                 "note": scrub(row["note"] or "", names),
             })
-        # Cards follow the manual order when one is saved, else the routing order;
-        # `position` is what the page's drag handles and number fields edit.
-        order = policy_mod.order_of(policy, provider)
+        # Cards follow your order (5-hour list, then weekly) when one is saved,
+        # else the routing order.
+        manual = policy_mod.manual_order(policy, provider)
         seen = list(accounts)
-        if order:
-            accounts.sort(key=lambda a: (order.index(a["account"]) if a["account"] in order else len(order),
-                                         seen.index(a)))
+        if manual:
+            five, week = (policy_mod.order_of(policy, provider, key) for key, _ in ORDER_LISTS)
+            def place(tiers, alias):
+                return next((i for i, tier in enumerate(tiers) if alias in tier), len(tiers))
+            accounts.sort(key=lambda a: (place(five, a["account"]), place(week, a["account"]), seen.index(a)))
         else:
             accounts.sort(key=lambda a: (int(a["rank"]) if str(a["rank"]).isdigit() else 10**6, seen.index(a)))
         for index, item in enumerate(accounts, 1):
@@ -236,7 +268,9 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                           "summary": summary, "accounts": accounts,
                           "first_choice_field": f"first_choice_{provider}",
                           "first_choice": policy.get("first_choice", {}).get(provider, ""),
-                          "manual_order": bool(order),
+                          "weekly_choice_field": f"weekly_choice_{provider}",
+                          "manual_order": manual,
+                          "orders": order_lists(policy, provider, [a for a in accounts if a["account"] in policy["aliases"]]),
                           "choices": [r["account"] for r in rows if r["account"] in policy["aliases"]]})
     return {
         "at": report["at"],

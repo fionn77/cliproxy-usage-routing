@@ -60,10 +60,26 @@ type provider struct {
 	Preferred        string    `json:"preferred"`
 	Summary          string    `json:"summary"`
 	Accounts         []account `json:"accounts"`
-	FirstChoiceField string    `json:"first_choice_field"`
-	FirstChoice      string    `json:"first_choice"`
-	Choices          []string  `json:"choices"`
-	ManualOrder      bool      `json:"manual_order"`
+	FirstChoiceField  string      `json:"first_choice_field"`
+	WeeklyChoiceField string      `json:"weekly_choice_field"`
+	FirstChoice       string      `json:"first_choice"`
+	Choices           []string    `json:"choices"`
+	ManualOrder       bool        `json:"manual_order"`
+	Orders            []orderList `json:"orders"`
+}
+
+// orderList is one of a provider's two orders (5-hour, weekly) as places;
+// accounts in one place share it.
+type orderList struct {
+	Label string        `json:"label"`
+	Field string        `json:"field"`
+	Tiers [][]orderItem `json:"tiers"`
+}
+
+type orderItem struct {
+	Account string `json:"account"`
+	Chosen  bool   `json:"chosen"`
+	State   string `json:"state"`
 }
 
 type account struct {
@@ -154,8 +170,10 @@ func gap(w int, p paceView) *paceGap {
 	return nil
 }
 
-// join makes the comma-separated alias list the page saves as the manual order.
+// join makes comma-separated lists for data attributes.
 func join(items []string) string { return strings.Join(items, ",") }
+
+func inc(i int) int { return i + 1 }
 
 // width turns a remaining percentage into a bar width; -1 means unknown.
 // reserve is the part of the fill below an account's limit: allowance it
@@ -199,12 +217,12 @@ syncTheme();themeMedia.addEventListener('change',syncTheme);
 if(themeHost){new MutationObserver(syncTheme).observe(themeHost,{attributes:true,attributeFilter:['data-theme']});}
 var API='/v8/management/config/plugins/configs/usage-routing',KEY='usage-routing-key';
 var msg=document.getElementById('msg'),keyForm=document.getElementById('keyform');
-var pending=null,busy=0,refreshing=false,timer=null,wired=new WeakMap(),revision=0,confirming=0,drag=null,settling=0;
+var pending=null,busy=0,refreshing=false,timer=null,wired=new WeakMap(),revision=0,confirming=0,drag=null;
 var intervalSelect=document.getElementById('refresh-interval'),refreshNote=document.getElementById('refresh-note');
 var interval=Number(intervalSelect.dataset.seconds);
 intervalSelect.value=String(interval);intervalSelect.disabled=false;
 function editing(){return !!document.querySelector('form.limit[data-dirty=true],form.setting[data-dirty=true],form.rename:not([hidden])');}
-function canRefresh(confirmed){return !document.hidden&&!editing()&&!busy&&!drag&&!settling&&keyForm.hidden&&!document.querySelector(confirmed?'input:focus':'input:focus,select:focus');}
+function canRefresh(confirmed){return !document.hidden&&!editing()&&!busy&&!drag&&keyForm.hidden&&!document.querySelector(confirmed?'input:focus':'input:focus,select:focus');}
 function nodeKey(n){return n.nodeType===1?(n.id||n.getAttribute('data-key')||''):'';}
 function sameNode(a,b){return a&&a.nodeType===b.nodeType&&a.nodeName===b.nodeName&&nodeKey(a)===nodeKey(b);}
 function patch(current,next){
@@ -263,37 +281,43 @@ if(revision===savedRevision){say('Saved. Waiting for the controller; check the s
 finally{confirming--;}}
 keyForm.addEventListener('submit',function(e){e.preventDefault();var v=keyForm.querySelector('input').value.trim();if(!v){return;}
 sessionStorage.setItem(KEY,v);keyForm.hidden=true;keyForm.reset();if(pending){var p=pending;pending=null;save(p.values,p.done);}});
-function cardsOf(list){return Array.from(list.children).filter(function(c){return c.classList.contains('acct');});}
-function renumber(list){cardsOf(list).forEach(function(c,i){var n=c.querySelector('input.prio');if(n){n.value=String(i+1);}});}
-function saveOrder(list){renumber(list);var ok=(list.dataset.choices||'').split(',').filter(Boolean),v={};
-v[list.dataset.orderField]=cardsOf(list).map(function(c){return c.dataset.key;}).filter(function(a){return ok.indexOf(a)>=0;}).join(',');save(v);}
-function moveTo(list,card,index){var cards=cardsOf(list).filter(function(c){return c!==card;});index=Math.max(0,Math.min(cards.length,index));
-list.insertBefore(card,cards[index]||null);}
-function slide(list,change){var others=cardsOf(list).filter(function(c){return !drag||c!==drag.card;}),
-before=others.map(function(c){return c.getBoundingClientRect();});change();
-others.forEach(function(c,i){c.style.transition='none';c.style.transform='';var r=c.getBoundingClientRect(),dx=before[i].left-r.left,dy=before[i].top-r.top;
-if(!dx&&!dy){c.style.transition='';return;}c.style.transform='translate('+dx+'px,'+dy+'px)';c.offsetWidth;
-c.style.transition='transform .2s ease';c.style.transform='';});}
-function slotAt(d){var s=d.slot,c=d.card;s.style.left=c.offsetLeft+'px';s.style.top=c.offsetTop+'px';s.style.width=c.offsetWidth+'px';s.style.height=c.offsetHeight+'px';}
-function place(){var d=drag;d.card.style.transform='translate('+(d.px-d.x-(d.card.offsetLeft-d.left))+'px,'+(d.py-d.y-(d.card.offsetTop-d.top))+'px)';}
-function dragMove(e){var d=drag;d.px=e.clientX;d.py=e.clientY;
-if(!d.lifted){if(Math.abs(d.px-d.x)+Math.abs(d.py-d.y)<5){return;}d.lifted=true;d.card.classList.add('lifted');document.body.classList.add('sorting');
-d.slot=document.createElement('div');d.slot.className='slot';d.list.appendChild(d.slot);slotAt(d);}
-var box=d.list.getBoundingClientRect(),x=d.px-box.left+d.list.scrollLeft,y=d.py-box.top+d.list.scrollTop;
-var t=cardsOf(d.list).find(function(c){return c!==d.card&&x>=c.offsetLeft&&x<c.offsetLeft+c.offsetWidth&&y>=c.offsetTop&&y<c.offsetTop+c.offsetHeight;});
-if(t){var cards=cardsOf(d.list),after=cards.indexOf(t)>cards.indexOf(d.card);
-slide(d.list,function(){d.list.insertBefore(d.card,after?t.nextElementSibling:t);});renumber(d.list);slotAt(d);}
-place();}
-function dragEnd(cancel){var d=drag;try{d.list.releasePointerCapture(d.id);}catch(x){}document.body.classList.remove('sorting');
-if(cancel&&cardsOf(d.list).indexOf(d.card)!==d.start){slide(d.list,function(){moveTo(d.list,d.card,d.start);});renumber(d.list);if(d.lifted){place();}}
-drag=null;
-var moved=!cancel&&cardsOf(d.list).indexOf(d.card)!==d.start;
-if(!d.lifted){if(moved){saveOrder(d.list);}return;}
-settling++;d.card.classList.add('landing');d.card.style.transition='transform .22s cubic-bezier(.2,.8,.3,1),box-shadow .22s';d.card.style.transform='';
-var done=false;function end(e){if(e.target===d.card&&e.propertyName==='transform'){landed();}}
-function landed(){if(done){return;}done=true;d.card.removeEventListener('transitionend',end);d.card.classList.remove('lifted','landing');d.card.style.transition='';
-if(d.slot){d.slot.remove();}settling--;if(moved){saveOrder(d.list);}}
-d.card.addEventListener('transitionend',end);setTimeout(landed,300);}
+function tiersOf(list){return Array.from(list.querySelectorAll('.tier'));}
+function chipsOf(tier){return Array.from(tier.querySelectorAll('.chip'));}
+function orderValue(list){var ok=(list.closest('.orders').dataset.choices||'').split(',').filter(Boolean);
+return tiersOf(list).map(function(t){return chipsOf(t).map(function(c){return c.dataset.account;}).filter(function(a){return ok.indexOf(a)>=0;}).join('=');}).filter(Boolean).join(',');}
+function saveList(list){var v={};v[list.dataset.orderField]=orderValue(list);save(v);}
+function renumberTiers(list){tiersOf(list).forEach(function(t,i){t.querySelector('.place').textContent=String(i+1);t.classList.toggle('shared',chipsOf(t).length>1);});}
+function moveChip(list,chip,to){var from=chip.closest('.tier'),tiers=tiersOf(list);
+if(to.join!==undefined){tiers[to.join].querySelector('.chips').appendChild(chip);}
+else{var t=document.createElement('div'),n=document.createElement('span'),c=document.createElement('div');t.className='tier';n.className='place';c.className='chips';
+t.appendChild(n);t.appendChild(c);list.querySelector('.tiers').insertBefore(t,tiers[to.insert]||null);c.appendChild(chip);}
+if(!chipsOf(from).length){from.remove();}renumberTiers(list);}
+function useful(list,chip,to){var tiers=tiersOf(list),i=tiers.indexOf(chip.closest('.tier')),alone=chipsOf(tiers[i]).length===1;
+return to.join!==undefined?to.join!==i:!(alone&&(to.insert===i||to.insert===i+1));}
+function targetAt(list,y){var tiers=tiersOf(list);
+for(var i=0;i<tiers.length;i++){var r=tiers[i].getBoundingClientRect();if(y<r.top){return {insert:i};}
+if(y<=r.bottom){var f=(y-r.top)/r.height;return f<.28?{insert:i}:f>.72?{insert:i+1}:{join:i};}}
+return {insert:tiers.length};}
+function showTarget(list,to){var box=list.querySelector('.tiers'),line=box.querySelector('.drop-line'),tiers=tiersOf(list);
+tiers.forEach(function(t,i){t.classList.toggle('join-target',!!to&&to.join===i);});
+if(!to||to.insert===undefined){if(line){line.remove();}return;}
+if(!line){line=document.createElement('div');line.className='drop-line';box.appendChild(line);}
+var k=to.insert;line.style.top=(k<tiers.length?tiers[k].offsetTop-3:tiers[k-1].offsetTop+tiers[k-1].offsetHeight+3)+'px';}
+function dragMove(e){var d=drag;
+if(!d.lifted){if(Math.abs(e.clientX-d.x)+Math.abs(e.clientY-d.y)<5){return;}d.lifted=true;d.chip.classList.add('lifted');document.body.classList.add('sorting');}
+d.chip.style.transform='translate('+(e.clientX-d.x)+'px,'+(e.clientY-d.y)+'px)';
+var to=targetAt(d.list,e.clientY);d.to=useful(d.list,d.chip,to)?to:null;showTarget(d.list,d.to);}
+function dragEnd(cancel){var d=drag;drag=null;try{d.list.releasePointerCapture(d.id);}catch(x){}document.body.classList.remove('sorting');
+showTarget(d.list,null);d.chip.classList.remove('lifted');d.chip.style.transform='';
+if(!cancel&&d.lifted&&d.to){moveChip(d.list,d.chip,d.to);d.chip.focus({preventScroll:true});saveList(d.list);}}
+function wireList(list){list.querySelector('.hint').hidden=false;
+list.querySelectorAll('.chip').forEach(function(chip){if(wired.has(chip)){return;}wired.set(chip,true);
+chip.addEventListener('pointerdown',function(e){if(drag||!e.isPrimary||e.button!==0){return;}e.preventDefault();var l=chip.closest('.olist');
+drag={list:l,chip:chip,id:e.pointerId,x:e.clientX,y:e.clientY,lifted:false,to:null};chip.focus({preventScroll:true});try{l.setPointerCapture(e.pointerId);}catch(x){}});
+chip.addEventListener('keydown',function(e){var step={ArrowUp:-1,ArrowDown:1}[e.key];if(!step||drag){return;}e.preventDefault();
+var l=chip.closest('.olist'),tiers=tiersOf(l),i=tiers.indexOf(chip.closest('.tier')),to;
+if(chipsOf(tiers[i]).length>1){to={insert:step<0?i:i+1};}else if(tiers[i+step]){to={join:i+step};}else{return;}
+moveChip(l,chip,to);chip.focus();saveList(l);});});}
 var tip=document.createElement('div');tip.className='bartip';tip.hidden=true;tip.setAttribute('role','tooltip');document.body.appendChild(tip);
 function barText(t,x){var w=Number(t.dataset.w),te=t.dataset.t===undefined?null:Number(t.dataset.t),win=t.dataset.label==='Weekly'?'the week':'the 5-hour window';
 if(!(w>=0)){return '';}var slider=t.querySelector('input.limit-slider:not([hidden])'),lim=slider?Number(slider.value):(t.dataset.limit===undefined?null:Number(t.dataset.limit));
@@ -315,19 +339,6 @@ document.addEventListener('keydown',function(e){if(e.key==='Escape'&&drag){dragE
 document.addEventListener('pointermove',function(e){if(drag&&e.pointerId===drag.id){dragMove(e);}});
 document.addEventListener('pointerup',function(e){if(drag&&e.pointerId===drag.id){dragEnd(false);}});
 document.addEventListener('pointercancel',function(e){if(drag&&e.pointerId===drag.id){dragEnd(true);}});
-function wireOrder(list){
-cardsOf(list).forEach(function(card){var g=card.querySelector('.grip');if(!g){return;}g.hidden=false;
-var handle=card.querySelector('.name');handle.classList.add('handle');if(wired.has(card)){return;}wired.set(card,true);
-handle.addEventListener('pointerdown',function(e){if(drag||!e.isPrimary||e.button!==0){return;}e.preventDefault();
-drag={list:list,card:card,id:e.pointerId,x:e.clientX,y:e.clientY,start:cardsOf(list).indexOf(card),
-left:card.offsetLeft,top:card.offsetTop,lifted:false};g.focus({preventScroll:true});try{list.setPointerCapture(e.pointerId);}catch(x){}});
-g.addEventListener('keydown',function(e){var step={ArrowUp:-1,ArrowLeft:-1,ArrowDown:1,ArrowRight:1}[e.key];if(!step){return;}e.preventDefault();
-var from=cardsOf(list).indexOf(card);moveTo(list,card,from+step);if(cardsOf(list).indexOf(card)!==from){saveOrder(list);g.focus();}});});
-
-list.querySelectorAll('input.prio').forEach(function(n){n.disabled=false;if(wired.has(n)){return;}wired.set(n,true);
-n.addEventListener('change',function(){var card=n.closest('.acct'),to=Math.round(Number(n.value));
-if(!Number.isFinite(to)){renumber(list);return;}var from=cardsOf(list).indexOf(card);moveTo(list,card,to-1);
-if(cardsOf(list).indexOf(card)!==from){saveOrder(list);}else{renumber(list);}});});}
 var NAME=/^[a-z0-9][a-z0-9-]{0,39}$/;
 function wireRename(card){var btn=card.querySelector('.rename-btn'),f=card.querySelector('form.rename');if(!btn||!f){return;}
 btn.hidden=false;if(wired.has(f)){return;}wired.set(f,true);
@@ -343,9 +354,9 @@ f.addEventListener('submit',function(e){e.preventDefault();var v=input.value.tri
 if(v===f.dataset.old){close();return;}f.hidden=true;name.hidden=false;save({rename_account:f.dataset.old+'>'+v});});}
 function wireEditors(){
 document.querySelectorAll('section.acct').forEach(wireRename);
-document.querySelectorAll('.accts[data-order-field]').forEach(wireOrder);
+document.querySelectorAll('.olist').forEach(wireList);
 document.querySelectorAll('button.order-reset').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
-b.addEventListener('click',function(){var v={};v[b.dataset.orderField]='';save(v);});});
+b.addEventListener('click',function(){var v={};b.dataset.orderFields.split(',').forEach(function(f){v[f]='';});save(v);});});
 document.querySelectorAll('button[data-field]').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);b.addEventListener('click',function(){
 var on=b.getAttribute('aria-pressed')!=='true',v={};v[b.dataset.field]=on;
 save(v,function(){b.setAttribute('aria-pressed',String(on));b.textContent=on?'On':'Off';b.closest('.rule').className='rule '+(on?'on':'off');});});});
@@ -389,7 +400,7 @@ var pageCSP = func() string {
 }()
 
 var page = template.Must(template.New("page").Funcs(template.FuncMap{
-	"width": width, "dict": dict, "join": join, "gap": gap, "reserve": reserve,
+	"width": width, "dict": dict, "join": join, "gap": gap, "reserve": reserve, "inc": inc,
 }).Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -444,7 +455,7 @@ form.setting button:hover{border-color:var(--accent)}
 .acct{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:14px 16px}
 .acct.pref{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-wash)}
 .acct.disabled{opacity:.6}
-.head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
 .name{font-weight:650;font-size:15px}
 .head .rank{margin-left:auto}
 .rename-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-2px 0 -2px -4px;padding:0;border:0;border-radius:5px;background:none;color:var(--muted);cursor:pointer;opacity:.55}
@@ -532,16 +543,24 @@ button.link:disabled{color:var(--muted);cursor:default;text-decoration:none}
 .grip i{width:3px;height:3px;border-radius:50%;background:var(--muted)}
 .grip:hover i{background:var(--ink2)}
 .grip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.name.handle{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
-.slot{position:absolute;border:2px dashed var(--line);border-radius:12px;box-sizing:border-box;pointer-events:none}
-.acct.lifted{position:relative;z-index:5;box-shadow:0 12px 32px rgba(0,0,0,.35);background:linear-gradient(var(--card),var(--card)),var(--control)}
-.acct.lifted.landing{box-shadow:0 2px 6px rgba(0,0,0,.2)}
-.acct.pref.lifted.landing{box-shadow:inset 0 0 0 1px var(--accent)}
-.acct.pref.lifted{box-shadow:inset 0 0 0 1px var(--accent),0 12px 32px rgba(0,0,0,.35);background:linear-gradient(var(--accent-wash),var(--accent-wash)),var(--control)}
 body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
-.prio{width:46px;padding:2px 4px;border:1px solid var(--control-border);border-radius:6px;background:var(--control);color:var(--ink);font:inherit;font-weight:650;text-align:center;font-variant-numeric:tabular-nums}
-.prio:disabled{border-color:transparent;background:transparent;opacity:1}
-.prio:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.orders{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin:0 0 12px}
+.olist{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 14px 12px}
+.otitle{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:13px;font-weight:600;color:var(--ink2);margin-bottom:8px}
+.otitle .hint{font-weight:400;font-size:11.5px;color:var(--muted);text-align:right}
+.tiers{position:relative;display:flex;flex-direction:column;gap:6px}
+.tier{display:flex;align-items:center;gap:8px;border:1px dashed transparent;border-radius:9px;padding:3px}
+.tier.shared{border-color:var(--control-border)}
+.tier.join-target{border-color:var(--accent);background:var(--accent-wash)}
+.place{width:14px;text-align:right;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;flex-shrink:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px;flex:1}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px 4px 4px;border:1px solid var(--line);border-radius:8px;background:var(--control);font-size:13px;font-weight:600;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.chip .grip{margin:0;padding:3px;cursor:inherit}
+.chip small{font-weight:400;font-size:11.5px;color:var(--muted)}
+.chip.chosen{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chip.lifted{position:relative;z-index:5;box-shadow:0 8px 22px rgba(0,0,0,.35)}
+.drop-line{position:absolute;left:22px;right:0;height:2px;margin-top:-1px;background:var(--accent);border-radius:1px;pointer-events:none}
 .refresh-controls button{cursor:pointer}
 .refresh-controls :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #refresh-note{color:var(--muted)}
@@ -560,10 +579,11 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 <main id="status-content"{{with .Status}} data-config="{{.ConfigJSON}}" data-pending-limits="{{.PendingLimitFields}}" data-poll-request="{{.UsageRefreshRequest}}" data-apply-errors="{{len .Errors}}"{{end}}>{{if .Problem}}<p class="warn">{{.Problem}}</p>{{else}}{{with .Status}}
 {{if $.Stale}}<p class="warn">The last run is more than 15 minutes old; the controller may be stopped.</p>{{end}}
 {{range .Errors}}<p class="warn">{{.}}</p>{{end}}
-{{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note" title="New conversations start on the first account in your order. The next one takes over while it is under the 5-hour headroom, at its limit, used up or cooling down.">{{if .ManualOrder}}Your order · <button type="button" class="link order-reset" data-order-field="{{.FirstChoiceField}}" disabled>Use automatic order</button>{{else}}Automatic order · drag a card or change its number to set yours{{end}}</span>{{end}}</div>
-{{$n := len .Accounts}}<div class="accts" data-order-field="{{.FirstChoiceField}}" data-choices="{{join .Choices}}">{{range .Accounts}}
+{{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note" title="New conversations start on the first account in the 5-hour list; the weekly list breaks ties. The next one takes over while it is under the 5-hour headroom, at its limit, used up or cooling down.">{{if .ManualOrder}}Your order · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
+{{if and (gt (len .Accounts) 1) .Orders}}<div class="orders" data-choices="{{join .Choices}}">{{range .Orders}}{{$label := .Label}}<div class="olist" data-key="order-{{.Field}}" data-order-field="{{.Field}}"><div class="otitle"><span>{{.Label}}</span><span class="hint" hidden>drag to reorder · drop onto a row to share it</span></div><div class="tiers">{{range $i, $t := .Tiers}}<div class="tier{{if gt (len $t) 1}} shared{{end}}" data-key="place-{{inc $i}}"><span class="place">{{inc $i}}</span><div class="chips">{{range $t}}<span class="chip{{if .Chosen}} chosen{{end}}" data-key="{{.Account}}" data-account="{{.Account}}" tabindex="0" role="button" aria-label="{{.Account}}, place {{inc $i}} in the {{$label}} order; drag or press the up and down arrow keys to move"{{if .Chosen}} title="New conversations start here"{{end}}><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{{.Account}}{{with .State}} <small>{{.}}</small>{{end}}</span>{{end}}</div></div>{{end}}</div></div>{{end}}</div>{{end}}
+<div class="accts">{{range .Accounts}}
 <section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}">
-<div class="head"><div class="name"{{if .Preferred}} title="Selected for new conversations"{{end}}>{{if gt $n 1}}<span class="grip" role="button" tabindex="0" aria-label="Move {{.Account}}; arrow keys change its priority" title="Drag the card title to reorder" hidden><i></i><i></i><i></i><i></i><i></i><i></i></span>{{end}}{{.Account}}</div><button type="button" class="rename-btn" aria-label="Rename {{.Account}}" title="Rename" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button><form class="rename" data-old="{{.Account}}" hidden><input type="text" value="{{.Account}}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="New name for {{.Account}}"><button type="submit">Save</button><button type="button" class="cancel">Cancel</button></form><label class="rank" title="Your order: new conversations start on 1 while it is usable.">Priority {{if gt $n 1}}<input class="prio" type="number" min="1" max="{{$n}}" step="1" value="{{.Position}}" aria-label="Priority for {{.Account}}" disabled>{{else}}<b>{{.Position}}</b>{{end}}</label></div>
+<div class="head"><div class="name"{{if .Preferred}} title="Selected for new conversations"{{end}}>{{.Account}}</div><button type="button" class="rename-btn" aria-label="Rename {{.Account}}" title="Rename" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button><form class="rename" data-old="{{.Account}}" hidden><input type="text" value="{{.Account}}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="New name for {{.Account}}"><button type="submit">Save</button><button type="button" class="cancel">Cancel</button></form></div>
 {{template "meter" (dict "Label" "5-hour window" "W" (width .FivePct) "L" (width .LimitPct) "At" .FiveAt "In" .FiveIn "Limit" .FiveLimit "Account" .Account "Pace" .FivePace)}}
 {{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
 

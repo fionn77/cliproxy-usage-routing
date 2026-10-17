@@ -19,12 +19,14 @@ weekly reset (use-it-or-lose-it), otherwise the weekly capacity left; ties fall
 to the larger 5-hour remainder, then the name. Anti-flapping then keeps the
 incumbent unless the best account clears its score margin and interval.
 
-A manual order (first_choice.<provider>, comma-separated aliases; decided
-2026-10-17) is followed strictly within each class: the first listed account
-takes new conversations until it drops out of `ok` (5-hour headroom, used up,
-cooling) or is disabled by a limit, then the next one, and back once it
-recovers. Scores and anti-flapping do not override it; unlisted accounts come
-after the listed ones. Running conversations keep their account either way.
+Your order is two lists per provider, one per usage window (first_choice and
+weekly_choice; accounts may share a place). Within each class the 5-hour list
+decides and the weekly list breaks its ties (decided 2026-10-17): the first
+account takes new conversations until it drops out of `ok` (5-hour headroom,
+used up, cooling) or is disabled by a limit, then the next one, and back once
+it recovers. Scores and anti-flapping do not override it; they only order
+accounts that share a place in both lists, and unlisted accounts come after
+listed ones. Running conversations keep their account either way.
 
 Account limits are not a class: `over_limit` says whether an account is below
 its own floor, and the controller then disables it, which removes it from
@@ -36,9 +38,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional
 
-from .policy import window_settings
+from .policy import order_of, window_settings
 
 CLASSES = ("ok", "low-5h", "exhausted", "cooling")
+# Why an account that is first in your order is skipped, for the page.
+SKIPPED = {"low-5h": "under the 5-hour headroom", "exhausted": "used up", "cooling": "cooling down"}
 OK, LOW_5H, EXHAUSTED, COOLING = range(4)
 
 
@@ -236,13 +240,25 @@ def _sort_key(r: Ranked):
     return (r.klass, -r.score, -r.five_rem, r.account.name)
 
 
-def _manual_order(policy: dict, provider: str) -> list[str]:
-    raw = policy.get("first_choice", {}).get(provider, "")
-    return [p.strip() for p in raw.split(",") if p.strip()] if isinstance(raw, str) else []
+def _place(r: Ranked, tiers: list) -> int:
+    """Place of an account in one order (0 is first); unlisted accounts come last."""
+    return next((i for i, tier in enumerate(tiers) if any(matches(r.account, ref) for ref in tier)), len(tiers))
 
 
-def _manual_index(r: Ranked, refs: list[str]) -> int:
-    return next((i for i, ref in enumerate(refs) if matches(r.account, ref)), len(refs))
+def _your_order(ranked: list, five: list, week: list):
+    """(chosen, reason): the 5-hour list decides, the weekly list breaks ties."""
+    places = {id(r): (_place(r, five), _place(r, week)) for r in ranked}
+    ranked.sort(key=lambda r: (r.klass, places[id(r)]))   # stable: score order among equals
+    chosen = ranked[0]
+    first = min(ranked, key=lambda r: places[id(r)])
+    if places[id(first)] != places[id(chosen)]:
+        return chosen, f"your order: {first.account.alias or first.account.name} is {SKIPPED.get(first.class_name, first.class_name)}"
+    same_five = [r for r in ranked if r.klass == chosen.klass and places[id(r)][0] == places[id(chosen)][0]]
+    if len(same_five) == 1:
+        return chosen, "your order"
+    if any(places[id(r)] == places[id(chosen)] for r in same_five if r is not chosen):
+        return chosen, "your order, equal places: most weekly allowance to use"
+    return chosen, "your order, weekly list breaks the 5-hour tie"
 
 
 def _assign_priorities(order: list, policy: dict) -> None:
@@ -270,12 +286,9 @@ def decide(provider: str, accounts: list, policy: dict, state: dict, now: dateti
     ranked = sorted((classify(a, policy, now) for a in candidates), key=_sort_key)
     incumbent_name = state.get("preferred")
     incumbent = next((r for r in ranked if r.account.name == incumbent_name), None)
-    refs = _manual_order(policy, provider)
-    if refs:
-        ranked.sort(key=lambda r: (r.klass, _manual_index(r, refs)))   # stable: score order among unlisted
-        chosen = ranked[0]
-        first = min(ranked, key=lambda r: _manual_index(r, refs))
-        why = "manual order" if chosen is first else f"manual order: {first.account.alias or first.account.name} is {first.class_name}"
+    five, week = order_of(policy, provider), order_of(policy, provider, "weekly_choice")
+    if five or week:
+        chosen, why = _your_order(ranked, five, week)
         switched = incumbent is not chosen
         if not switched:
             why += ", unchanged"

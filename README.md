@@ -129,19 +129,21 @@ re-enables at the recorded reset time.
   Plugins page after the next run and a proxy restart (the plugin declares its
   fields at load time from `limit_fields` in the status file).
 
-## Manual account order
+## Your account order
 
-Drag a card by its handle (or use the arrow keys on it), or type a number in
-its **Priority** field, to set the order of a provider's accounts; **Use
-automatic order** clears it. The order saves and applies immediately and only
-affects new conversations.
+Above each provider's cards are two lists, **5-hour window** and **Weekly**.
+Drag an account between rows to move it, or onto a row to share that place
+(the up and down arrow keys do the same); **Use automatic order** clears both.
+Orders save and apply immediately and only affect new conversations.
 
-A saved order is followed strictly. The first listed account takes new
-conversations until it drops out of the `ok` class: under the 5-hour headroom,
-used up, or cooling down. It also stops taking them when a limit disables it.
-Then the next account takes over, and the first resumes once it recovers.
-Scores, expiring-weekly-first and anti-flapping apply only to the automatic
-order. Unlisted accounts follow the listed ones.
+The 5-hour list decides; the weekly list only breaks ties between accounts
+sharing a 5-hour place. The first account takes new conversations until it
+drops out of the `ok` class: under the 5-hour headroom, used up, or cooling
+down. It also stops taking them when a limit disables it. Then the next
+account takes over, and the first resumes once it recovers. Accounts sharing a
+place in both lists are ordered by score. Scores, expiring-weekly-first and
+anti-flapping otherwise apply only to the automatic order (both lists empty).
+Unlisted accounts share the last place.
 
 The 5-hour headroom (default 30% left, unless the window resets within 15
 minutes) and anti-flapping's score margin and minimum interval (25%, 60
@@ -151,9 +153,10 @@ minutes) are edited inline in their **Routing settings** cards
 editable card shows **Reset to default** when it differs from `DEFAULTS` in
 `policy.py`.
 
-The order is stored as `first_choice_claude` / `first_choice_codex`
-(comma-separated aliases, empty for automatic), mapped to `first_choice` in
-the policy.
+The orders are stored as `first_choice_<provider>` (5-hour) and
+`weekly_choice_<provider>` (weekly): aliases best first, `,` between places,
+`=` between accounts sharing one, empty for none. They map to `first_choice`
+and `weekly_choice` in the policy.
 
 Bars are solid for usage left. The stretch between usage left and even pace
 (the share of the window's time still to run) is striped: red on the empty
@@ -177,7 +180,7 @@ provides:
   `limit_<alias>_weekly[_pct]` per account (alias with `_` for `-`),
   `expiring_weekly_first`, `five_hour_headroom` and its settings,
   `anti_flapping` and its settings, `reset_overrides`,
-  `usage_refresh_seconds` (0/15/30/60/120/300), `first_choice_<provider>`,
+  `usage_refresh_seconds` (0/15/30/60/120/300), `first_choice_<provider>`, `weekly_choice_<provider>`,
   and the internal `usage_refresh_request` and `rename_account`
   (`dashboard_fields()` in `usage_controller/policy.py`). Invalid values are
   ignored with a warning. CLI changes write there too, and to the policy file
@@ -287,7 +290,8 @@ cliproxy-usage limit claude-work on 25 --window five_hour
 cliproxy-usage limit claude-work off
 cliproxy-usage set five-hour-headroom.min_remaining_pct 20
 cliproxy-usage set first_choice.claude claude-work,claude-gmail
-cliproxy-usage set first_choice.claude '""'         # automatic
+cliproxy-usage set weekly_choice.claude claude-gmail=claude-work   # shared place
+cliproxy-usage set first_choice.claude '""'         # no 5-hour order
 cliproxy-usage override add claude-work weekly 2026-10-16T09:00 announced early reset
 cliproxy-usage override list | remove N | prune
 cliproxy-usage rename claude-gmail claude-home

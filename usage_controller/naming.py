@@ -56,11 +56,16 @@ def rename(policy: dict, old: str, new: str) -> None:
     policy["aliases"] = {(new if k == old else k): v for k, v in policy["aliases"].items()}
     if old in policy.get("limits", {}):
         policy["limits"] = {(new if k == old else k): v for k, v in policy["limits"].items()}
-    for provider, order in policy.get("first_choice", {}).items():
-        policy["first_choice"][provider] = ",".join(new if a == old else a for a in policy_mod.split_order(order))
+    for key in policy_mod.ORDERS:
+        for provider, order in policy.get(key, {}).items():
+            policy[key][provider] = renamed_order(order, old, new)
     for item in policy.get("overrides", []):
         if item.get("account") == old:
             item["account"] = new
+
+
+def renamed_order(order: str, old: str, new: str) -> str:
+    return policy_mod.join_tiers([[new if a == old else a for a in tier] for tier in policy_mod.split_tiers(order)])
 
 
 def renamed_dashboard_values(values: dict, old: str, new: str) -> dict:
@@ -71,8 +76,7 @@ def renamed_dashboard_values(values: dict, old: str, new: str) -> dict:
             if before in values:
                 out[after] = values[before]
     for field, value in values.items():
-        if field.startswith("first_choice_") and isinstance(value, str):
-            order = policy_mod.split_order(value)
-            if old in order:
-                out[field] = ",".join(new if a == old else a for a in order)
+        if field.startswith(("first_choice_", "weekly_choice_")) and isinstance(value, str):
+            if old in policy_mod.split_order(value):
+                out[field] = renamed_order(value, old, new)
     return out

@@ -22,7 +22,11 @@ DEFAULTS = {
     "enabled": True,
     "usage_refresh_seconds": 60,
     "usage_refresh_request": 0,
+    # Your order per provider, one list per usage window: aliases best first,
+    # "," between places, "=" between accounts sharing a place. The 5-hour list
+    # decides; the weekly list breaks its ties. Both empty: automatic order.
     "first_choice": {"claude": "", "codex": ""},
+    "weekly_choice": {"claude": "", "codex": ""},
     "providers": ["claude", "codex"],
     # Short names for auth files; rules and overrides may use either. New
     # accounts are named automatically (naming.py) and saved in the policy file.
@@ -70,6 +74,8 @@ DASHBOARD_FIELDS = {
     "usage_refresh_request": ("usage_refresh_request",),
     "first_choice_claude": ("first_choice", "claude"),
     "first_choice_codex": ("first_choice", "codex"),
+    "weekly_choice_claude": ("weekly_choice", "claude"),
+    "weekly_choice_codex": ("weekly_choice", "codex"),
     "expiring_weekly_first": ("rules", "expiring_weekly_first", "enabled"),
     "five_hour_headroom": ("rules", "five_hour_headroom", "enabled"),
     "five_hour_min_remaining_pct": ("rules", "five_hour_headroom", "min_remaining_pct"),
@@ -131,25 +137,48 @@ def _node(policy: dict, path: tuple) -> tuple[dict, str]:
     return node, path[-1]
 
 
-def split_order(value) -> list[str]:
-    """A provider's manual account order: "a, b,c" -> ["a", "b", "c"], duplicates dropped."""
-    out = []
-    for part in (value or "").split(","):
-        part = part.strip()
-        if part and part not in out:
-            out.append(part)
+ORDERS = ("first_choice", "weekly_choice")     # 5-hour list, weekly list
+
+
+def split_tiers(value) -> list[list[str]]:
+    """An order: "a, b=c" -> [["a"], ["b", "c"]] (b and c share second place);
+    duplicates and empty places dropped."""
+    out, seen = [], set()
+    for place in (value or "").split(","):
+        tier = []
+        for part in place.split("="):
+            part = part.strip()
+            if part and part not in seen:
+                seen.add(part)
+                tier.append(part)
+        if tier:
+            out.append(tier)
     return out
 
 
-def order_of(policy: dict, provider: str) -> list[str]:
-    """Manual order for a provider (first_choice.<provider>); empty means automatic."""
-    return split_order(policy.get("first_choice", {}).get(provider, ""))
+def join_tiers(tiers: list[list[str]]) -> str:
+    return ",".join("=".join(tier) for tier in tiers if tier)
+
+
+def split_order(value) -> list[str]:
+    """Every alias in an order, best first: "a, b=c" -> ["a", "b", "c"]."""
+    return [alias for tier in split_tiers(value) for alias in tier]
+
+
+def order_of(policy: dict, provider: str, key: str = "first_choice") -> list[list[str]]:
+    """One of a provider's orders as places; empty means no order saved."""
+    return split_tiers(policy.get(key, {}).get(provider, ""))
+
+
+def manual_order(policy: dict, provider: str) -> bool:
+    """Your order applies when either list is saved, else the automatic order."""
+    return any(order_of(policy, provider, key) for key in ORDERS)
 
 
 def _coerce(field: str, value):
     """Validated dashboard value, or None when unusable."""
-    if field.startswith("first_choice_"):
-        return ",".join(split_order(value)) if isinstance(value, str) else None
+    if field.startswith(("first_choice_", "weekly_choice_")):
+        return join_tiers(split_tiers(value)) if isinstance(value, str) else None
     if field in ("usage_refresh_seconds", "usage_refresh_request"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
             return None
@@ -171,7 +200,7 @@ def apply_dashboard(policy: dict, values: dict | None) -> list[str]:
         if not values or field not in values:
             continue
         value = _coerce(field, values[field])
-        if path[0] == "first_choice" and value and any(a not in policy["aliases"] for a in split_order(value)):
+        if path[0] in ORDERS and value and any(a not in policy["aliases"] for a in split_order(value)):
             value = None
         if value is None:
             ignored.append(field)
@@ -206,8 +235,8 @@ def dashboard_field(option: str, setting: str = "", policy: dict | None = None) 
         path = ("rules", rule, setting or "enabled")
     elif option == "limits" and setting:
         path = ("limits", *setting.split("."))
-    elif option == "first_choice" and setting:
-        path = ("first_choice", setting)
+    elif option in ORDERS and setting:
+        path = (option, setting)
     else:
         return None
     for field, field_path in dashboard_fields(policy or DEFAULTS).items():
@@ -250,11 +279,12 @@ def save(policy: dict, path: Path | None = None) -> None:
 
 
 def validate(policy: dict) -> None:
-    for provider, order in policy.get("first_choice", {}).items():
-        if provider not in policy["providers"] or not isinstance(order, str) \
-                or any(a not in policy["aliases"] for a in split_order(order)):
-            raise ValueError(f"first_choice.{provider} must be account aliases in order "
-                             "(comma-separated), or empty for automatic")
+    for key in ORDERS:
+        for provider, order in policy.get(key, {}).items():
+            if provider not in policy["providers"] or not isinstance(order, str) \
+                    or any(a not in policy["aliases"] for a in split_order(order)):
+                raise ValueError(f"{key}.{provider} must be account aliases in order "
+                                 "(comma-separated, = for a shared place), or empty")
     for key in ("usage_refresh_seconds", "usage_refresh_request"):
         if _coerce(key, policy.get(key)) is None:
             raise ValueError(f"invalid {key}")

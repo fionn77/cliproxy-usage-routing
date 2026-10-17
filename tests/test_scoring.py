@@ -242,7 +242,7 @@ class Priorities(unittest.TestCase):
         work = acct('b', 65, 3 * H, 31, 128 * H, alias='work')    # less left, but the incumbent
         state = {'preferred': 'b', 'since': NOW.isoformat()}
         d = decide('claude', [gmail, work], p, state, NOW)
-        self.assertEqual((d.preferred, d.reason), ('a', 'manual order'))
+        self.assertEqual((d.preferred, d.reason), ('a', 'your order'))
         self.assertEqual(priorities(d), {'a': 100, 'b': 90})
         # Also when the first choice has less left than the second.
         d = decide('claude', [acct('a', 60, 3 * H, 50, 160 * H, alias='gmail'), acct('b', 0, 5 * H, 0, 20 * H, alias='work')],
@@ -265,7 +265,7 @@ class Priorities(unittest.TestCase):
         b = acct('b', 10, 4 * H, 50, 100 * H)
         d = decide('claude', [low, b], p, {'preferred': 'a'}, NOW)
         self.assertEqual(d.preferred, 'b')
-        self.assertIn('manual order: a is low-5h', d.reason)
+        self.assertIn('your order: a is under the 5-hour headroom', d.reason)
         self.assertTrue(d.switched)
         fresh = acct('a', 0, 5 * H, 10, 100 * H)                # after its 5-hour reset
         d = decide('claude', [fresh, b], p, d.state, NOW + 2 * H)
@@ -292,6 +292,32 @@ class Priorities(unittest.TestCase):
         p['first_choice'] = {'claude': 'c'}
         accounts = [acct('a', 0, 5 * H, 50, 100 * H), acct('b', 0, 5 * H, 0, 100 * H), acct('c', 50, 5 * H, 60, 100 * H)]
         self.assertEqual([r.account.name for r in decide('claude', accounts, p, {}, NOW).ranked], ['c', 'b', 'a'])
+
+    def test_five_hour_list_decides_and_weekly_list_breaks_ties(self):
+        p = policy()
+        a, b, c = (acct(n, 10, 4 * H, 10, 100 * H) for n in 'abc')
+        p['first_choice'] = {'claude': 'a,b=c'}
+        p['weekly_choice'] = {'claude': 'c,b,a'}
+        d = decide('claude', [a, b, c], p, {}, NOW)
+        self.assertEqual(([r.account.name for r in d.ranked], d.reason), (['a', 'c', 'b'], 'your order'))
+        a.usage.five_used = 90                                   # under the 5-hour headroom
+        d = decide('claude', [a, b, c], p, {}, NOW)
+        self.assertEqual((d.preferred, d.reason), ('c', 'your order: a is under the 5-hour headroom'))
+        p['first_choice'] = {'claude': 'b=c'}
+        self.assertEqual(decide('claude', [a, b, c], p, {}, NOW).reason, 'your order, weekly list breaks the 5-hour tie')
+
+    def test_weekly_list_alone_orders_accounts(self):
+        p = policy()
+        p['weekly_choice'] = {'claude': 'b'}
+        d = decide('claude', [acct('a', 0, 5 * H, 0, 160 * H), acct('b', 50, 5 * H, 60, 100 * H)], p, {}, NOW)
+        self.assertEqual((d.preferred, d.reason), ('b', 'your order, weekly list breaks the 5-hour tie'))
+
+    def test_equal_places_fall_back_to_weekly_allowance(self):
+        p = policy()
+        p['first_choice'] = {'claude': 'a=b'}
+        p['weekly_choice'] = {'claude': 'a=b'}
+        d = decide('claude', [acct('a', 0, 5 * H, 60, 100 * H), acct('b', 0, 5 * H, 10, 100 * H)], p, {}, NOW)
+        self.assertEqual((d.preferred, d.reason), ('b', 'your order, equal places: most weekly allowance to use'))
 
     def test_steps_and_minimum(self):
         accounts = [acct(f"a{i}", 0, 3 * H, 10 * i, 50 * H) for i in range(12)]

@@ -20,10 +20,19 @@ class DashboardFields(unittest.TestCase):
             self.assertEqual(p['first_choice']['claude'], 'claude-work')
         self.assertEqual(policy_mod.apply_dashboard(p, {'first_choice_claude': 'claude-work, claude-gmail,claude-work'}), [])
         self.assertEqual(p['first_choice']['claude'], 'claude-work,claude-gmail')
-        self.assertEqual(policy_mod.order_of(p, 'claude'), ['claude-work', 'claude-gmail'])
+        self.assertEqual(policy_mod.order_of(p, 'claude'), [['claude-work'], ['claude-gmail']])
         self.assertEqual(policy_mod.apply_dashboard(p, {'first_choice_claude': 'claude-work,nobody'}), ['first_choice_claude'])
         self.assertEqual(policy_mod.apply_dashboard(p, {'first_choice_claude': ''}), [])
         self.assertEqual(p['first_choice']['claude'], '')
+
+    def test_weekly_order_keeps_shared_places(self):
+        p = sample_policy()
+        self.assertEqual(policy_mod.apply_dashboard(p, {'weekly_choice_claude': ' claude-gmail = claude-work ,claude-gmail'}), [])
+        self.assertEqual(p['weekly_choice']['claude'], 'claude-gmail=claude-work')
+        self.assertEqual(policy_mod.order_of(p, 'claude', 'weekly_choice'), [['claude-gmail', 'claude-work']])
+        self.assertTrue(policy_mod.manual_order(p, 'claude'))
+        self.assertEqual(policy_mod.apply_dashboard(p, {'weekly_choice_claude': 'claude-work=nobody'}), ['weekly_choice_claude'])
+        self.assertEqual(policy_mod.dashboard_field('weekly_choice', 'claude', p), 'weekly_choice_claude')
 
     def test_headroom_grace_minutes_field(self):
         p = sample_policy()
@@ -250,6 +259,18 @@ class StatusPage(unittest.TestCase):
         self.assertEqual(claude["accounts"][0]["account"], "claude-work")
         self.assertTrue(claude["manual_order"])
         self.assertEqual([a["position"] for a in claude["accounts"]], list(range(1, len(claude["accounts"]) + 1)))
+
+    def test_order_lists_show_places_and_unlisted_accounts_last(self):
+        self.policy["aliases"]["claude-gmail"] = "claude-gmail.json"
+        self.policy["weekly_choice"]["claude"] = "claude-gmail"
+        claude = next(p for p in self.build()["providers"] if p["name"] == "claude")
+        five, week = claude["orders"]
+        self.assertEqual((five["field"], week["field"]), ("first_choice_claude", "weekly_choice_claude"))
+        self.assertEqual([[i["account"] for i in tier] for tier in five["tiers"]], [["claude-gmail", "claude-work"]])
+        self.assertEqual([[i["account"] for i in tier] for tier in week["tiers"]], [["claude-gmail"], ["claude-work"]])
+        self.assertEqual(claude["accounts"][0]["account"], "claude-gmail")
+        chosen = [i["account"] for tier in five["tiers"] for i in tier if i["chosen"]]
+        self.assertEqual(chosen, [claude["preferred"]])
 
     def test_write_atomic_and_skips_missing_dir(self):
         data = self.build()

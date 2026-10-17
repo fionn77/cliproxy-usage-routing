@@ -43,6 +43,9 @@ class Names(unittest.TestCase):
         self.assertNotIn("claude-gmail", p["aliases"])
         self.assertEqual(p["limits"]["claude-main"]["five_hour"]["min_remaining_pct"], 12)
         self.assertEqual((p["first_choice"]["claude"], p["overrides"][0]["account"]), ("claude-main", "claude-main"))
+        p["weekly_choice"]["claude"] = "claude-main"
+        naming.rename(p, "claude-main", "claude-gmail")
+        self.assertEqual(p["weekly_choice"]["claude"], "claude-gmail")
         for bad in ("codex-plus", "Has Caps", "-x", ""):
             with self.assertRaises(ValueError):
                 naming.rename(p, "claude-main", bad)
@@ -51,10 +54,12 @@ class Names(unittest.TestCase):
 
     def test_renamed_dashboard_values(self):
         values = {"limit_claude_gmail_five_hour": True, "limit_claude_gmail_five_hour_pct": 12,
-                  "limit_claude_gmail": False, "first_choice_claude": "claude-work,claude-gmail", "first_choice_codex": ""}
+                  "limit_claude_gmail": False, "first_choice_claude": "claude-work,claude-gmail", "first_choice_codex": "",
+                  "weekly_choice_claude": "claude-gmail=claude-work"}
         self.assertEqual(naming.renamed_dashboard_values(values, "claude-gmail", "claude-main"),
                          {"limit_claude_main_five_hour": True, "limit_claude_main_five_hour_pct": 12,
-                          "limit_claude_main": False, "first_choice_claude": "claude-work,claude-main"})
+                          "limit_claude_main": False, "first_choice_claude": "claude-work,claude-main",
+                          "weekly_choice_claude": "claude-main=claude-work"})
 
 
 class NewAccounts(unittest.TestCase):
