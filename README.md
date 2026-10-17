@@ -157,7 +157,8 @@ the policy.
 
 Bars are solid for usage left. The stretch between usage left and even pace
 (the share of the window's time still to run) is striped: red on the empty
-track when behind pace, dark green over the fill when ahead. Gaps under two
+track when over pace (used faster than even), dark green over the fill when
+under pace (usage to spare). Gaps under two
 points are not drawn. The fill below an enabled limit (the reserve the
 account cannot use) is faded and follows the limit line while it is dragged.
 Hovering over or tapping a bar explains the part under the pointer.

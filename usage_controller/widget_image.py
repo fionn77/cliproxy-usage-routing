@@ -67,7 +67,7 @@ def meter(img, d, x, y, w, label, left, reset, even, limit, fill, now) -> int:
             a, b = sorted((pct, t))
             box = (int(x + w * a / 100), top, int(x + w * b / 100), top + h)
             if box[2] > box[0]:
-                # Pure red (behind pace) or green (ahead) stripes against the track colour.
+                # Pure red (over pace) or green (under pace, to spare) stripes against the track colour.
                 d.rectangle(box, fill=TRACK)
                 img.alpha_composite(stripes((box[2] - box[0], h), BEHIND if pct < t else AHEAD), (box[0], box[1]))
     if limit is not None:

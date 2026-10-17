@@ -10,7 +10,7 @@
  *   providers: [claude, codex]           # optional; default all, in this order
  *   link: https://...                    # optional; default the status_url the controller publishes
  */
-const VERSION = "1.3.0";
+const VERSION = "1.3.1";
 const ORDER = ["claude", "codex"];
 const PACE = {
   exhausted: ["Limit reached: no allowance left until this window resets", '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>'],
@@ -46,8 +46,8 @@ function gap(w, even) {
   if (Math.abs(w - t) < 2) return "";
   const over = w < t;
   const from = over ? w : t;
-  const title = over ? `${t - w} points behind even pace: ${w}% left, even pace would leave ${t}%`
-                     : `${w - t} points ahead of even pace: ${w}% left, even pace would leave ${t}%`;
+  const title = over ? `Over pace: ${t - w} points more used than even pace. ${w}% left, even pace would leave ${t}%`
+                     : `Under pace: ${w - t} points to spare. ${w}% left, even pace would leave ${t}%`;
   return `<div class="gap${over ? " over" : ""}" style="left:${from}%;width:${Math.abs(w - t)}%" title="${esc(title)}"></div>`;
 }
 

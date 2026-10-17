@@ -146,10 +146,10 @@ func gap(w int, p paceView) *paceGap {
 		return nil // a sliver of stripes reads as a glitch, not as a gap
 	case w < t:
 		return &paceGap{From: w, Size: t - w, Over: true,
-			Title: fmt.Sprintf("%d points behind even pace: %d%% left, even pace would leave %d%%", t-w, w, t)}
+			Title: fmt.Sprintf("Over pace: %d points more used than even pace. %d%% left, even pace would leave %d%%", t-w, w, t)}
 	case w > t:
 		return &paceGap{From: t, Size: w - t,
-			Title: fmt.Sprintf("%d points ahead of even pace: %d%% left, even pace would leave %d%%", w-t, w, t)}
+			Title: fmt.Sprintf("Under pace: %d points to spare. %d%% left, even pace would leave %d%%", w-t, w, t)}
 	}
 	return nil
 }
@@ -299,8 +299,8 @@ function barText(t,x){var w=Number(t.dataset.w),te=t.dataset.t===undefined?null:
 if(!(w>=0)){return '';}var slider=t.querySelector('input.limit-slider:not([hidden])'),lim=slider?Number(slider.value):(t.dataset.limit===undefined?null:Number(t.dataset.limit));
 if(lim!==null&&Math.abs(x-lim)<=2){return '<b>Limit</b>: this account is switched off below '+lim+'% left and back on after '+win.replace('the ','its ')+' resets.';}
 var gap=te!==null&&Math.abs(w-te)>=2;
-if(gap&&w<te&&x>=w&&x<te){return '<b>Behind pace</b>: '+(te-w)+' points more used than an even pace. At even pace '+te+'% of '+win+' would still be left.';}
-if(gap&&te<w&&x>=te&&x<w){return '<b>Ahead of pace</b>: '+(w-te)+' points in hand. At even pace only '+te+'% of '+win+' would be left.';}
+if(gap&&w<te&&x>=w&&x<te){return '<b>Over pace</b>: '+(te-w)+' points more used than an even pace. At even pace '+te+'% of '+win+' would still be left.';}
+if(gap&&te<w&&x>=te&&x<w){return '<b>Under pace</b>: '+(w-te)+' points to spare. At even pace only '+te+'% of '+win+' would be left.';}
 if(lim!==null&&x<lim&&x<w){return '<b>Reserve</b>: below your '+lim+'% limit this account is switched off, so this part of '+win+' cannot be used.';}
 if(x<w){return '<b>'+w+'% left</b> of '+win+(lim?', '+Math.max(0,w-lim)+'% of it usable before the limit.':'.');}
 return '<b>'+(100-w)+'% used</b> of '+win+'.';}
