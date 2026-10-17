@@ -1,0 +1,52 @@
+# Baseline stack-neutral ignores for a new project.
+# Keep large or regenerable content out of Git: T3 checkpoints hash every
+# untracked file and time out on large datasets, media, and environments.
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+secrets/
+
+# Dependencies and virtual environments
+node_modules/
+.venv/
+venv/
+.venv-*/
+
+# Build output, caches, and logs
+dist/
+build/
+out/
+.cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+coverage/
+logs/
+*.log
+tmp/
+temp/
+
+# Large data, media exports, and model artifacts
+data/
+datasets/
+outputs/
+*.ckpt
+*.pt
+*.pth
+*.onnx
+lightning_logs/
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+
+# One installation's own files: personal agent instructions, setup hooks
+AGENTS.local.md
+CLAUDE.local.md
+local/
