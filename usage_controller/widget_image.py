@@ -68,8 +68,12 @@ def meter(img, d, x, y, w, label, left, reset, even, limit, fill, now) -> int:
             box = (int(x + w * a / 100), top, int(x + w * b / 100), top + h)
             if box[2] > box[0]:
                 # Red (over pace) or bar-coloured (under pace, to spare) stripes against the track colour.
-                d.rectangle(box, fill=TRACK)
-                img.alpha_composite(stripes((box[2] - box[0], h), BEHIND if pct < t else (*fill, 255)), (box[0], box[1]))
+                size = (box[2] - box[0], h)
+                tile = Image.new("RGBA", size, (*TRACK, 255))
+                tile.alpha_composite(stripes(size, BEHIND if pct < t else (*fill, 255)))
+                mask = Image.new("L", size, 0)
+                ImageDraw.Draw(mask).rounded_rectangle([0, 0, size[0] - 1, h - 1], radius=2 * S, fill=255)
+                img.paste(tile, box[:2], mask)   # rounded ends, like the bar
     if limit is not None:
         lx = x + w * limit / 100
         d.rectangle([lx - S, top - 4 * S, lx + S, top + h + 4 * S], fill=CRITICAL)

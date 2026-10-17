@@ -482,9 +482,9 @@ form.rename .why{flex-basis:100%;font-size:12px;color:var(--critical)}
 .pace:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .track{position:relative;height:10px;border-radius:3px;background:var(--track);margin:12px 0}
 .fills{position:absolute;inset:0;border-radius:inherit;overflow:hidden}
-.bar{height:100%;background:var(--fill)}
+.bar{height:100%;border-radius:3px;background:var(--fill)}
 .reserve{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--track) 62%,transparent)}
-.gap{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--track) 0 3px,var(--fill) 3px 6px)}
+.gap{position:absolute;top:0;bottom:0;border-radius:3px;background:repeating-linear-gradient(135deg,var(--track) 0 3px,var(--fill) 3px 6px)}
 .gap.over{background:repeating-linear-gradient(135deg,var(--behind) 0 3px,var(--track) 3px 6px)}
 .bartip{position:fixed;z-index:30;max-width:260px;padding:6px 9px;border-radius:6px;background:#1d1d1b;color:#f0efec;font-size:12px;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none;transform:translate(-50%,calc(-100% - 8px))}
 .bartip b{font-weight:650}

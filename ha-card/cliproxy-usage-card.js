@@ -10,7 +10,7 @@
  *   providers: [claude, codex]           # optional; default all, in this order
  *   link: https://...                    # optional; default the status_url the controller publishes
  */
-const VERSION = "1.3.2";
+const VERSION = "1.3.3";
 const ORDER = ["claude", "codex"];
 const PACE = {
   exhausted: ["Limit reached: no allowance left until this window resets", '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>'],
@@ -114,9 +114,9 @@ ha-card{padding:16px 16px 18px;font-size:14px;line-height:1.45}
 .pace.exhausted{color:var(--critical)}
 .track{position:relative;height:10px;border-radius:3px;background:var(--cp-track);margin:9px 0 7px}
 .fills{position:absolute;inset:0;border-radius:inherit;overflow:hidden}
-.bar{height:100%;background:var(--fill)}
+.bar{height:100%;border-radius:3px;background:var(--fill)}
 .reserve{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--cp-track) 62%,transparent)}
-.gap{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--cp-track) 0 3px,var(--fill) 3px 6px)}
+.gap{position:absolute;top:0;bottom:0;border-radius:3px;background:repeating-linear-gradient(135deg,var(--cp-track) 0 3px,var(--fill) 3px 6px)}
 .gap.over{background:repeating-linear-gradient(135deg,var(--cp-behind) 0 3px,var(--cp-track) 3px 6px)}
 .mark{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--critical);transform:translateX(-1px)}
 .when{font-size:12px;color:var(--muted)}
