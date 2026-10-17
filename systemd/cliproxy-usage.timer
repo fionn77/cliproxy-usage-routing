@@ -1,0 +1,11 @@
+[Unit]
+Description=Check saved CLIProxyAPI usage polling schedule every 15 seconds
+
+[Timer]
+OnCalendar=*-*-* *:*:00/15
+RandomizedDelaySec=0
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

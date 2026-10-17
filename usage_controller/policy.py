@@ -1,0 +1,333 @@
+"""The policy file: every rule, its switch and its settings.
+
+Live file: ~/.config/cliproxy-usage/policy.json (override with
+CLIPROXY_USAGE_POLICY). Missing keys fall back to DEFAULTS, so a short file
+only records what differs. The CLI edits it; hand edits are fine too.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+POLICY_PATH = Path(os.environ.get("CLIPROXY_USAGE_POLICY",
+                                  Path.home() / ".config/cliproxy-usage/policy.json"))
+
+DEFAULTS = {
+    "version": 1,
+    # Master switch. When false the controller reads usage but writes nothing.
+    "enabled": True,
+    "usage_refresh_seconds": 60,
+    "usage_refresh_request": 0,
+    "first_choice": {"claude": "", "codex": ""},
+    "providers": ["claude", "codex"],
+    # Short names for auth files; rules and overrides may use either. New
+    # accounts are named automatically (naming.py) and saved in the policy file.
+    "aliases": {},
+    # Preferred account gets `preferred`; the rest step down in rank order.
+    "priorities": {"preferred": 100, "step": 10, "minimum": 10},
+    "rules": {
+        "expiring_weekly_first": {"enabled": True, "min_hours": 1},
+        "five_hour_headroom": {"enabled": True, "min_remaining_pct": 30, "reset_grace_minutes": 15},
+        "anti_flapping": {"enabled": True, "min_interval_minutes": 60, "margin_pct": 25},
+        "reset_overrides": {"enabled": False},
+    },
+    # Legacy shared limits seed independent five_hour / weekly settings.
+    # A window can override enabled and min_remaining_pct; the controller
+    # stops the account when any enabled window crosses its own floor.
+    "limits": {},
+    # Reset overrides: {"account", "window": five_hour|weekly, "resets_at", "note"}.
+    "overrides": [],
+    # Anthropic's usage endpoint answers 429 when polled every minute or faster
+    # (no published limit); between live calls the proxy's own response headers
+    # (passive) and the last reading keep the values current.
+    "fetch": {"timeout_seconds": 30, "backoff_max_minutes": 60, "passive_max_age_minutes": 15,
+              "cache_max_age_minutes": 30, "min_live_seconds": {"claude": 300}, "manual_min_live_seconds": 60},
+}
+
+# CLI names for the switches.
+OPTIONS = {
+    "controller": None,
+    "expiring-weekly-first": "expiring_weekly_first",
+    "five-hour-headroom": "five_hour_headroom",
+    "anti-flapping": "anti_flapping",
+    "reset-overrides": "reset_overrides",
+}
+
+
+# Rule switches and key numbers shown on the Management Center's Plugins page
+# (plugins.configs.usage-routing, declared by plugin/usage-routing). When
+# present they override this file; the CLI writes them there too. Each
+# account adds independent switch/percentage fields per window. Legacy shared
+# fields remain readable for migration, but are no longer shown in the plugin.
+PLUGIN_ID = "usage-routing"
+DASHBOARD_FIELDS = {
+    "controller": ("enabled",),
+    "usage_refresh_seconds": ("usage_refresh_seconds",),
+    "usage_refresh_request": ("usage_refresh_request",),
+    "first_choice_claude": ("first_choice", "claude"),
+    "first_choice_codex": ("first_choice", "codex"),
+    "expiring_weekly_first": ("rules", "expiring_weekly_first", "enabled"),
+    "five_hour_headroom": ("rules", "five_hour_headroom", "enabled"),
+    "five_hour_min_remaining_pct": ("rules", "five_hour_headroom", "min_remaining_pct"),
+    "five_hour_reset_grace_minutes": ("rules", "five_hour_headroom", "reset_grace_minutes"),
+    "anti_flapping": ("rules", "anti_flapping", "enabled"),
+    "anti_flapping_margin_pct": ("rules", "anti_flapping", "margin_pct"),
+    "anti_flapping_min_interval_minutes": ("rules", "anti_flapping", "min_interval_minutes"),
+    "reset_overrides": ("rules", "reset_overrides", "enabled"),
+}
+# Allowed range for each numeric dashboard field.
+DASHBOARD_LIMITS = {"pct": (0, 100), "minutes": (0, 1440),
+                    "five_hour_reset_grace_minutes": (0, 300),   # within one 5-hour window
+                    "anti_flapping_margin_pct": (0, 200)}        # a score may more than double
+
+
+WINDOWS = ("five_hour", "weekly")
+
+
+def window_settings(limit: dict | None, window: str) -> dict:
+    """Effective window settings; old shared limits remain the fallback."""
+    limit = limit or {}
+    base = {"enabled": limit.get("enabled", False),
+            "min_remaining_pct": limit.get("min_remaining_pct", 15)}
+    return {**base, **limit.get(window, {})}
+
+
+def limit_fields(alias: str, window: str | None = None) -> tuple[str, str]:
+    """Dashboard field names for an account limit: (switch, percent)."""
+    slug = "limit_" + alias.replace("-", "_")
+    if window:
+        slug += "_" + window
+    return slug, slug + "_pct"
+
+
+def dashboard_fields(policy: dict) -> dict:
+    """Every dashboard field -> policy path, rule fields first, then account limits."""
+    fields = dict(DASHBOARD_FIELDS)
+    for alias in policy.get("limits", {}):
+        switch, pct = limit_fields(alias)
+        fields[switch] = ("limits", alias, "enabled")
+        fields[pct] = ("limits", alias, "min_remaining_pct")
+        for window in WINDOWS:
+            switch, pct = limit_fields(alias, window)
+            fields[switch] = ("limits", alias, window, "enabled")
+            fields[pct] = ("limits", alias, window, "min_remaining_pct")
+    return fields
+
+
+def limit_for(policy: dict, alias: str) -> dict | None:
+    """The account limit when either window is switched on, else None."""
+    limit = policy.get("limits", {}).get(alias) if alias else None
+    return limit if limit and any(window_settings(limit, w)["enabled"] for w in WINDOWS) else None
+
+
+def _node(policy: dict, path: tuple) -> tuple[dict, str]:
+    node = policy
+    for key in path[:-1]:
+        node = node[key]
+    return node, path[-1]
+
+
+def split_order(value) -> list[str]:
+    """A provider's manual account order: "a, b,c" -> ["a", "b", "c"], duplicates dropped."""
+    out = []
+    for part in (value or "").split(","):
+        part = part.strip()
+        if part and part not in out:
+            out.append(part)
+    return out
+
+
+def order_of(policy: dict, provider: str) -> list[str]:
+    """Manual order for a provider (first_choice.<provider>); empty means automatic."""
+    return split_order(policy.get("first_choice", {}).get(provider, ""))
+
+
+def _coerce(field: str, value):
+    """Validated dashboard value, or None when unusable."""
+    if field.startswith("first_choice_"):
+        return ",".join(split_order(value)) if isinstance(value, str) else None
+    if field in ("usage_refresh_seconds", "usage_refresh_request"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
+            return None
+        if field == "usage_refresh_seconds":
+            return int(value) if value in (0, 15, 30, 60, 120, 300) else None
+        return int(value) if 0 <= value <= 9_000_000_000_000_000 else None
+    if field.endswith(("_pct", "_minutes")):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
+            return None
+        low, high = DASHBOARD_LIMITS.get(field) or DASHBOARD_LIMITS["pct" if field.endswith("_pct") else "minutes"]
+        return int(value) if low <= value <= high else None
+    return value if isinstance(value, bool) else None
+
+
+def apply_dashboard(policy: dict, values: dict | None) -> list[str]:
+    """Overlay dashboard values onto policy; returns the fields it ignored."""
+    ignored = []
+    for field, path in dashboard_fields(policy).items():
+        if not values or field not in values:
+            continue
+        value = _coerce(field, values[field])
+        if path[0] == "first_choice" and value and any(a not in policy["aliases"] for a in split_order(value)):
+            value = None
+        if value is None:
+            ignored.append(field)
+            continue
+        if len(path) == 4 and path[0] == "limits":
+            limit = policy["limits"][path[1]]
+            limit.setdefault(path[2], window_settings(limit, path[2]))
+        node, leaf = _node(policy, path)
+        node[leaf] = value
+    return ignored
+
+
+def dashboard_values(policy: dict) -> dict:
+    """Current policy values in dashboard form (used to seed the plugin config)."""
+    out = {}
+    for field, path in dashboard_fields(policy).items():
+        if len(path) == 4 and path[0] == "limits":
+            out[field] = window_settings(policy["limits"][path[1]], path[2])[path[3]]
+        else:
+            node, leaf = _node(policy, path)
+            out[field] = node[leaf]
+    return out
+
+
+def dashboard_field(option: str, setting: str = "", policy: dict | None = None) -> str | None:
+    """CLI option (and optional setting) -> dashboard field name, if there is one.
+    `limits.ALIAS.enabled` style keys map to the account limit fields."""
+    if option == "controller" and not setting:
+        return "controller"
+    rule = OPTIONS.get(option)
+    if rule:
+        path = ("rules", rule, setting or "enabled")
+    elif option == "limits" and setting:
+        path = ("limits", *setting.split("."))
+    elif option == "first_choice" and setting:
+        path = ("first_choice", setting)
+    else:
+        return None
+    for field, field_path in dashboard_fields(policy or DEFAULTS).items():
+        if field_path == path:
+            return field
+    return None
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    out = copy.deepcopy(base)
+    for key, value in (extra or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def load(path: Path | None = None) -> dict:
+    path = path or POLICY_PATH  # looked up at call time so tests can patch it
+    data = json.loads(path.read_text()) if path.exists() else {}
+    policy = _merge(DEFAULTS, data)
+    validate(policy)
+    return policy
+
+
+def save(policy: dict, path: Path | None = None) -> None:
+    path = path or POLICY_PATH
+    validate(policy)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".policy-")
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(policy, stream, indent=2)
+            stream.write("\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def validate(policy: dict) -> None:
+    for provider, order in policy.get("first_choice", {}).items():
+        if provider not in policy["providers"] or not isinstance(order, str) \
+                or any(a not in policy["aliases"] for a in split_order(order)):
+            raise ValueError(f"first_choice.{provider} must be account aliases in order "
+                             "(comma-separated), or empty for automatic")
+    for key in ("usage_refresh_seconds", "usage_refresh_request"):
+        if _coerce(key, policy.get(key)) is None:
+            raise ValueError(f"invalid {key}")
+    rules = policy.get("rules", {})
+    for name in OPTIONS.values():
+        if name and not isinstance(rules.get(name, {}).get("enabled"), bool):
+            raise ValueError(f"rules.{name}.enabled must be true or false")
+    for key in ("preferred", "step", "minimum"):
+        if not isinstance(policy["priorities"].get(key), int):
+            raise ValueError(f"priorities.{key} must be an integer")
+    if policy["priorities"]["minimum"] > policy["priorities"]["preferred"]:
+        raise ValueError("priorities.minimum must not exceed priorities.preferred")
+    for alias, limit in policy.get("limits", {}).items():
+        for window in WINDOWS:
+            cfg = window_settings(limit, window)
+            if not isinstance(cfg["enabled"], bool):
+                raise ValueError(f"limits.{alias}.{window}.enabled must be true or false")
+            pct = cfg["min_remaining_pct"]
+            if isinstance(pct, bool) or not isinstance(pct, int) or not 0 <= pct <= 100:
+                raise ValueError(f"limits.{alias}.{window}.min_remaining_pct must be a whole number 0-100")
+        if not isinstance(limit.get("enabled"), bool):
+            raise ValueError(f"limits.{alias}.enabled must be true or false")
+        pct = limit.get("min_remaining_pct")
+        if isinstance(pct, bool) or not isinstance(pct, int) or not 0 <= pct <= 100:
+            raise ValueError(f"limits.{alias}.min_remaining_pct must be a whole number 0-100")
+    for item in policy.get("overrides", []):
+        if item.get("window") not in ("five_hour", "weekly"):
+            raise ValueError("override window must be five_hour or weekly")
+        datetime.fromisoformat(str(item.get("resets_at", "")).replace("Z", "+00:00"))
+
+
+def set_switch(policy: dict, option: str, value: bool) -> None:
+    if option not in OPTIONS:
+        raise ValueError(f"unknown option {option}; choose from {', '.join(OPTIONS)}")
+    if OPTIONS[option] is None:
+        policy["enabled"] = value
+    else:
+        policy["rules"][OPTIONS[option]]["enabled"] = value
+
+
+def set_value(policy: dict, dotted: str, raw: str) -> None:
+    """Set e.g. `five-hour-headroom.min_remaining_pct 20` or `priorities.step 5`."""
+    head, _, rest = dotted.partition(".")
+    if head in OPTIONS and OPTIONS[head]:
+        node, keys = policy["rules"][OPTIONS[head]], rest.split(".")
+    else:
+        node, keys = policy, dotted.split(".")
+    for key in keys[:-1]:
+        if not isinstance(node.get(key), dict):
+            raise ValueError(f"unknown setting {dotted}")
+        node = node[key]
+    leaf = keys[-1]
+    if leaf not in node:
+        raise ValueError(f"unknown setting {dotted}")
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        value = raw
+    old = node[leaf]
+    if isinstance(old, bool) != isinstance(value, bool) or \
+            (isinstance(old, (int, float)) and not isinstance(value, (int, float))) or \
+            (isinstance(old, list) and not isinstance(value, list)):
+        raise ValueError(f"{dotted} expects a value like {json.dumps(old)}")
+    node[leaf] = value
+
+
+def resolve_account(policy: dict, ref: str) -> str:
+    """Alias or auth name -> auth name."""
+    return policy.get("aliases", {}).get(ref, ref)
+
+
+def alias_of(policy: dict, name: str) -> str:
+    for alias, target in policy.get("aliases", {}).items():
+        if target == name:
+            return alias
+    return ""

@@ -1,0 +1,382 @@
+"""Mirror the Usage routing status into Home Assistant over MQTT.
+
+`cliproxy-usage-ha.path` runs this after every status.json write. It reads
+only that display file (account short names, percentages, times, reasons),
+never the proxy, so a broken Home Assistant link cannot affect routing.
+
+- Retained MQTT discovery creates one Home Assistant device per account
+  (5h/week left, the lower of the two, reset times, status) and one per
+  provider (available accounts, routing account, summary, next account back).
+- Retained states are sent when they change, and re-sent every HEARTBEAT so
+  `expire_after` turns the sensors unavailable once the controller stops.
+- Transitions worth a phone notification go to EVENT_TOPIC (QoS 1, not
+  retained): an account paused at its limit or used up, an account back, and
+  a provider with no usable account left or usable again. A Home Assistant
+  automation forwards them to the Companion app.
+
+State (~/.local/state/cliproxy-usage/home-assistant.json) keeps what was sent
+and the last snapshot events are compared with; it holds no credentials.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from . import controller, status_page
+from .mqtt import Client, MQTTError
+
+STATE_PATH = controller.STATE_DIR / "home-assistant.json"
+DISCOVERY = "homeassistant"
+BASE = "cliproxy/usage"
+EVENT_TOPIC = f"{BASE}/event"
+HEARTBEAT = 600          # seconds between unchanged state re-sends
+IMAGE_TOPIC = f"{BASE}/cards.png"
+IMAGE_REFRESH = 1800     # re-render unchanged cards so "as of" stays roughly current
+EXPIRE = 3600            # sensors go unavailable after an hour without data
+FAIL_AFTER = 1800        # exit non-zero once publishing has failed this long
+STATUSES = ["available", "cooling", "paused", "used_up", "off"]
+BLOCKED = {"paused", "used_up"}
+# The Usage routing page as reachable from the phone (optional): the card's
+# header link and the notification tap target.
+STATUS_URL = os.environ.get("CLIPROXY_STATUS_URL", "")
+ORIGIN = {"name": "cliproxy-usage", **({"support_url": STATUS_URL} if STATUS_URL else {})}
+
+
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def minute(iso: str | None) -> str | None:
+    """Reset times jitter by fractions of a second between polls; keep sensors steady."""
+    if not iso:
+        return None
+    at = datetime.fromisoformat(iso)
+    return (at + timedelta(seconds=30)).replace(second=0, microsecond=0).isoformat()
+
+
+def account_status(a: dict) -> str:
+    if a["stopped"]:
+        return "paused"
+    if not a["enabled"]:
+        return "off"
+    return {"exhausted": "used_up", "cooling": "cooling"}.get(a["class"], "available")
+
+
+def lowest(a: dict) -> float | None:
+    known = [v for v in (a.get("five_pct"), a.get("week_pct")) if v is not None]
+    return min(known) if known else None
+
+
+def back_at(a: dict, status: str) -> str | None:
+    """When a blocked account is expected to be usable again."""
+    if status == "paused" and a.get("stopped_until"):
+        return a["stopped_until"]
+    windows = [(a.get("five_pct"), a.get("five_reset_iso")), (a.get("week_pct"), a.get("week_reset_iso"))]
+    if status == "used_up":
+        spent = [at for pct, at in windows if at and pct is not None and pct <= 0]
+        if spent:
+            return max(spent)
+    if status in BLOCKED:
+        known = [at for _, at in windows if at]
+        return min(known) if known else None
+    return None
+
+
+def limit_line(limit) -> int | None:
+    """The account's stop-below percentage for one window, when switched on."""
+    return limit.get("value") if isinstance(limit, dict) and limit.get("on") else None
+
+
+def spent_window(a: dict) -> str:
+    if a.get("week_pct") is not None and a["week_pct"] <= 0:
+        return "Weekly"
+    return "5-hour"
+
+
+def local_time(iso: str | None, now: datetime) -> str:
+    if not iso:
+        return "a window resets"
+    at = datetime.fromisoformat(iso).astimezone(status_page.LOCAL)
+    today = now.astimezone(status_page.LOCAL).date()
+    return f"{at:%H:%M}" if at.date() == today else f"{at:%a %H:%M}"
+
+
+def pct(value) -> str:
+    return "?" if value is None else f"{value:.0f}%"
+
+
+def model(status: dict) -> dict:
+    """Per provider: account rows ready for Home Assistant, and the summary."""
+    providers = {}
+    for p in status.get("providers", []):
+        accounts = {}
+        for a in p["accounts"]:
+            state = account_status(a)
+            accounts[a["account"]] = {
+                "status": state, "five_left": a.get("five_pct"), "week_left": a.get("week_pct"),
+                "left": lowest(a), "five_reset": minute(a.get("five_reset_iso")),
+                "week_reset": minute(a.get("week_reset_iso")), "back_at": minute(back_at(a, state)),
+                "routing": bool(a.get("preferred")) and state not in BLOCKED | {"off"},
+                "rank": a.get("rank"), "limit": a.get("limit") or "off",
+                "reason": "; ".join(a.get("reasons") or []), "window": spent_window(a),
+                "five_pace": (a.get("five_pace") or {}).get("label"),
+                "week_pace": (a.get("week_pace") or {}).get("label"),
+                # For the dashboard card: pace arrow, even-pace point and limit line.
+                "five_pace_state": (a.get("five_pace") or {}).get("state"),
+                "week_pace_state": (a.get("week_pace") or {}).get("state"),
+                "five_even": (a.get("five_pace") or {}).get("time_left"),
+                "week_even": (a.get("week_pace") or {}).get("time_left"),
+                "five_limit": limit_line(a.get("five_limit")),
+                "week_limit": limit_line(a.get("week_limit")),
+                "provider": p["name"], "account": a["account"], "position": a.get("position"),
+                **({"status_url": STATUS_URL} if STATUS_URL else {}),
+            }
+        usable = [n for n, a in accounts.items() if a["status"] in ("available", "cooling")]
+        backs = sorted((a["back_at"], n) for n, a in accounts.items() if a["status"] in BLOCKED and a["back_at"])
+        # Without a fresh decision (usage unknown) the proxy's first tier still routes.
+        ranked = sorted((int(a["rank"]), n) for n, a in accounts.items()
+                        if n in usable and str(a["rank"]).isdigit())
+        routing = next((n for n, a in accounts.items() if a["routing"]), ranked[0][1] if ranked else None)
+        providers[p["name"]] = {
+            "accounts": accounts,
+            "available": len(usable),
+            "enabled": any(a["status"] != "off" for a in accounts.values()),
+            "routing": routing,
+            "next_back": backs[0][0] if backs else None,
+            "next_back_account": backs[0][1] if backs else None,
+            "summary": summary(accounts),
+            "checked": status.get("usage_checked_at"),
+        }
+    return providers
+
+
+def summary(accounts: dict) -> str:
+    """'work 72% · gmail 100%' (the lower of 5h/week left); short for widgets."""
+    parts = []
+    for name, a in accounts.items():
+        short = name.split("-", 1)[-1]
+        if a["status"] in BLOCKED:
+            parts.append(f"{short} {'paused' if a['status'] == 'paused' else 'used up'}")
+        elif a["status"] == "off":
+            parts.append(f"{short} off")
+        else:
+            parts.append(f"{short} {pct(a['left'])}")
+    return " · ".join(parts)
+
+
+def _sensor(device: dict, uid: str, name: str, topic: str, template: str, **extra) -> dict:
+    return {"name": name, "unique_id": uid, "state_topic": topic, "value_template": template,
+            "expire_after": EXPIRE, "device": device, "origin": ORIGIN, **extra}
+
+
+def discovery(providers: dict) -> dict:
+    """Discovery topic -> config for every entity."""
+    out = {}
+    for provider, p in providers.items():
+        pid = f"cliproxy_{slug(provider)}"
+        topic = f"{BASE}/provider/{slug(provider)}"
+        device = {"identifiers": [pid], "name": f"CLIProxy {provider.capitalize()}",
+                  "manufacturer": "CLIProxyAPI", "model": "Provider"}
+        for key, name, template, extra in (
+            ("available", "Available accounts", "{{ value_json.available }}",
+             {"state_class": "measurement", "icon": "mdi:account-check"}),
+            ("routing", "Routing to", "{{ value_json.routing or 'none' }}", {"icon": "mdi:swap-horizontal"}),
+            ("summary", "Summary", "{{ value_json.summary }}", {"icon": "mdi:gauge"}),
+            ("next_back", "Next account back", "{{ value_json.next_back }}",
+             {"device_class": "timestamp", "json_attributes_topic": topic,
+              "json_attributes_template": "{{ {'account': value_json.next_back_account} | tojson }}"}),
+            ("checked", "Usage checked", "{{ value_json.checked }}",
+             {"device_class": "timestamp", "entity_category": "diagnostic"}),
+        ):
+            out[f"{DISCOVERY}/sensor/{pid}/{key}/config"] = _sensor(device, f"{pid}_{key}", name, topic, template, **extra)
+        for account in p["accounts"]:
+            aid = f"cliproxy_{slug(account)}"
+            topic = f"{BASE}/account/{slug(account)}"
+            device = {"identifiers": [aid], "name": f"CLIProxy {account}", "manufacturer": "CLIProxyAPI",
+                      "model": f"{provider.capitalize()} account", "via_device": pid}
+            percent = {"unit_of_measurement": "%", "state_class": "measurement", "suggested_display_precision": 0}
+            for key, name, template, extra in (
+                ("five_left", "5h left", "{{ value_json.five_left }}", {**percent, "icon": "mdi:timer-sand"}),
+                ("week_left", "Week left", "{{ value_json.week_left }}", {**percent, "icon": "mdi:calendar-week"}),
+                ("left", "Left", "{{ value_json.left }}", {**percent, "icon": "mdi:gauge"}),
+                ("five_reset", "5h reset", "{{ value_json.five_reset }}", {"device_class": "timestamp"}),
+                ("week_reset", "Week reset", "{{ value_json.week_reset }}", {"device_class": "timestamp"}),
+                ("status", "Status", "{{ value_json.status }}",
+                 {"device_class": "enum", "options": STATUSES, "icon": "mdi:list-status",
+                  "json_attributes_topic": topic,
+                  # Every field, so the dashboard card needs only this entity per account.
+                  "json_attributes_template": "{{ value_json | tojson }}"}),
+            ):
+                out[f"{DISCOVERY}/sensor/{aid}/{key}/config"] = _sensor(device, f"{aid}_{key}", name, topic, template, **extra)
+    return out
+
+
+def image_discovery() -> dict:
+    """`image.cliproxy_usage_cards`: the cards as a PNG for the Android Picture widget."""
+    return {f"{DISCOVERY}/image/cliproxy_usage/cards/config": {
+        "name": "Cards", "unique_id": "cliproxy_usage_cards", "image_topic": IMAGE_TOPIC,
+        "content_type": "image/png", "origin": ORIGIN,
+        "device": {"identifiers": ["cliproxy_usage"], "name": "CLIProxy usage", "manufacturer": "CLIProxyAPI",
+                   "model": "Usage routing"}}}
+
+
+def image_due(providers: dict, state: dict, now: datetime) -> tuple[str, bool]:
+    """(content digest, whether to render and send the widget image)."""
+    content = digest({k: {f: v for f, v in p.items() if f != "checked"} for k, p in providers.items()})
+    old = state.get("image", {})
+    stale = now.timestamp() - old.get("at", 0) >= IMAGE_REFRESH
+    return content, old.get("digest") != content or stale
+
+
+def states(providers: dict) -> dict:
+    out = {}
+    for provider, p in providers.items():
+        out[f"{BASE}/provider/{slug(provider)}"] = {k: v for k, v in p.items() if k != "accounts"}
+        for account, a in p["accounts"].items():
+            out[f"{BASE}/account/{slug(account)}"] = a
+    return out
+
+
+def _event(kind: str, title: str, message: str, tag: str, high: bool = False, **extra) -> dict:
+    return {"kind": kind, "title": title, "message": message, "tag": tag,
+            "importance": "high" if high else "default",
+            "channel": "CLIProxy alerts" if high else "CLIProxy usage", **extra}
+
+
+def events(before: dict, after: dict, now: datetime) -> list[dict]:
+    """Notifications for transitions between two snapshots (model() output)."""
+    out = []
+    for provider, p in after.items():
+        old = before.get(provider)
+        if old is None:
+            continue
+        label = provider.capitalize()
+        if p["enabled"] and old["available"] and not p["available"]:
+            back = local_time(p["next_back"], now)
+            who = f" ({p['next_back_account']})" if p["next_back_account"] else ""
+            out.append(_event("provider_down", f"{label}: no account available",
+                              f"Requests stop until {back}{who}.", f"cliproxy-{slug(provider)}",
+                              high=True, provider=provider))
+            continue
+        if p["available"] and not old["available"] and old["enabled"]:
+            a = p["accounts"].get(p["routing"], {})
+            out.append(_event("provider_up", f"{label} available again",
+                              f"Routing to {p['routing']}: {pct(a.get('left'))} left.",
+                              f"cliproxy-{slug(provider)}", high=True, provider=provider))
+            continue
+        for name, a in p["accounts"].items():
+            was = old["accounts"].get(name)
+            if was is None or was["status"] == a["status"]:
+                continue
+            tag = f"cliproxy-{slug(name)}"
+            back = local_time(a["back_at"], now)
+            if a["status"] == "paused" and was["status"] != "paused":
+                detail = a["reason"].removeprefix("limit: ") or "limit reached"
+                out.append(_event("account_paused", f"{name} paused at its limit",
+                                  f"{detail}. Back {back}.", tag, provider=provider, account=name))
+            elif a["status"] == "used_up" and was["status"] not in BLOCKED:
+                out.append(_event("account_used_up", f"{name} used up",
+                                  f"{a['window']} allowance used up. Resets {back}.", tag,
+                                  provider=provider, account=name))
+            elif was["status"] in BLOCKED and a["status"] in ("available", "cooling"):
+                out.append(_event("account_back", f"{name} available again",
+                                  f"5h {pct(a['five_left'])} left, week {pct(a['week_left'])} left.", tag,
+                                  provider=provider, account=name))
+    return out
+
+
+def digest(payload) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def plan(status: dict, state: dict, now: datetime) -> tuple[list, list, dict]:
+    """(retained messages, events, snapshot) still to send for this status."""
+    providers = model(status)
+    wanted = {**discovery(providers), **image_discovery(), **states(providers)}
+    sent = state.get("sent", {})
+    stamp = now.timestamp()
+    messages = []
+    for topic, payload in wanted.items():
+        old = sent.get(topic)
+        stale = topic.startswith(BASE) and (not old or stamp - old["at"] >= HEARTBEAT)
+        if not old or old["digest"] != digest(payload) or stale:
+            messages.append((topic, payload))
+    # Entities of a removed account: an empty retained message deletes them.
+    messages += [(topic, None) for topic in sent if topic not in wanted]
+    before = state.get("snapshot")
+    return messages, (events(before, providers, now) if before is not None else []), providers
+
+
+def run(status: dict, state: dict, now: datetime, client: Client | None, credentials: tuple) -> dict:
+    """Send what plan() asks for; returns the new state. Raises MQTTError/OSError."""
+    messages, notes, snapshot = plan(status, state, now)
+    image_digest, image_wanted = image_due(snapshot, state, now)
+    png = None
+    if image_wanted:
+        from . import widget_image  # Pillow only when an image is due
+        png = widget_image.render(snapshot, now)
+    if messages or notes or png:
+        client.connect("cliproxy-usage", *credentials)
+        try:
+            # Discovery first, so Home Assistant subscribes before the states land.
+            for topic, payload in sorted(messages, key=lambda m: not m[0].startswith(DISCOVERY)):
+                client.publish(topic, "" if payload is None else json.dumps(payload), retain=True)
+            if png:
+                client.publish(IMAGE_TOPIC, png, retain=True)
+            for note in notes:
+                client.publish(EVENT_TOPIC, json.dumps(note), qos=1)
+        finally:
+            client.close()
+    sent = dict(state.get("sent", {}))
+    for topic, payload in messages:
+        if payload is None:
+            sent.pop(topic, None)
+        else:
+            sent[topic] = {"digest": digest(payload), "at": now.timestamp()}
+    image = {"digest": image_digest, "at": now.timestamp()} if png else state.get("image", {})
+    return {"sent": sent, "snapshot": snapshot, "image": image, "ok_at": now.isoformat(), "notified": len(notes)}
+
+
+def main(test_event: bool = False) -> int:
+    host = os.environ.get("CLIPROXY_MQTT_HOST")
+    if not host:
+        print("CLIPROXY_MQTT_HOST is not set (the Home Assistant MQTT broker; see README)", file=sys.stderr)
+        return 2
+    client = Client(host, int(os.environ.get("CLIPROXY_MQTT_PORT", "1883")))
+    credentials = (os.environ.get("CLIPROXY_MQTT_USER", "cliproxy-usage"), os.environ.get("CLIPROXY_MQTT_PASSWORD"))
+    if not credentials[1]:
+        print("CLIPROXY_MQTT_PASSWORD is not set (see README, Home Assistant)", file=sys.stderr)
+        return 2
+    now = controller.now_utc()
+    if test_event:
+        client.connect("cliproxy-usage", *credentials)
+        try:
+            client.publish(EVENT_TOPIC, json.dumps(_event(
+                "test", "CLIProxy test notification", "Usage notifications reach this phone.", "cliproxy-test")), qos=1)
+        finally:
+            client.close()
+        print("test notification sent")
+        return 0
+    try:
+        status = json.loads(status_page.STATUS_PATH.read_text())
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"no usable status file: {exc}", file=sys.stderr)
+        return 0
+    state = controller.load_state(STATE_PATH)
+    try:
+        new = run(status, state, now, client, credentials)
+    except (MQTTError, OSError) as exc:
+        failing = state.get("failing_since") or now.isoformat()
+        controller.save_state({**state, "failing_since": failing, "error": str(exc)}, STATE_PATH)
+        down = (now - datetime.fromisoformat(failing)).total_seconds()
+        print(f"Home Assistant publish failed for {down / 60:.0f} min: {exc}", file=sys.stderr)
+        return 1 if down >= FAIL_AFTER else 0
+    controller.save_state(new, STATE_PATH)
+    if new["notified"]:
+        print(f"sent {new['notified']} notification(s)")
+    return 0

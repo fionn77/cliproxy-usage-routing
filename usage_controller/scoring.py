@@ -1,0 +1,307 @@
+"""Deterministic account ranking for CLIProxyAPI credential priorities.
+
+Pure functions only: no network, no files, no clock. The caller supplies the
+accounts of one provider, the policy, the provider's previous state and `now`;
+`decide` returns the ranking, the preferred account and the priority each
+account should carry. The proxy then routes new (cold) sessions to the highest
+priority tier; session affinity keeps running conversations where they are.
+
+Classes, best first (a lower class always outranks a higher one):
+
+  ok        enough usage left
+  low-5h    5-hour window nearly full (five_hour_headroom rule)
+  exhausted a window is used up or the provider reports the limit reached
+  cooling   the proxy itself marks the credential unavailable
+
+Without a manual order the score decides within a class: with
+expiring_weekly_first on it is the weekly capacity left per hour until the
+weekly reset (use-it-or-lose-it), otherwise the weekly capacity left; ties fall
+to the larger 5-hour remainder, then the name. Anti-flapping then keeps the
+incumbent unless the best account clears its score margin and interval.
+
+A manual order (first_choice.<provider>, comma-separated aliases; decided
+2026-10-17) is followed strictly within each class: the first listed account
+takes new conversations until it drops out of `ok` (5-hour headroom, used up,
+cooling) or is disabled by a limit, then the next one, and back once it
+recovers. Scores and anti-flapping do not override it; unlisted accounts come
+after the listed ones. Running conversations keep their account either way.
+
+Account limits are not a class: `over_limit` says whether an account is below
+its own floor, and the controller then disables it, which removes it from
+ranking altogether.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Optional
+
+from .policy import window_settings
+
+CLASSES = ("ok", "low-5h", "exhausted", "cooling")
+OK, LOW_5H, EXHAUSTED, COOLING = range(4)
+
+
+@dataclass
+class Usage:
+    five_used: Optional[float]           # percent 0..100
+    five_reset: Optional[datetime]
+    week_used: Optional[float]
+    week_reset: Optional[datetime]
+    limit_reached: bool = False
+    source: str = "live"                 # live | passive
+    observed_at: Optional[datetime] = None
+
+
+@dataclass
+class Account:
+    name: str                            # auth file name, the proxy's ID
+    provider: str
+    alias: str = ""
+    disabled: bool = False
+    held: bool = False                   # disabled by the controller for its limit
+    cooling: bool = False
+    priority: int = 0
+    usage: Optional[Usage] = None
+
+
+@dataclass
+class Ranked:
+    account: Account
+    klass: int
+    score: float
+    five_rem: float
+    week_rem: float
+    five_reset: Optional[datetime]
+    week_reset: Optional[datetime]
+    reasons: list = field(default_factory=list)
+    new_priority: Optional[int] = None
+
+    @property
+    def class_name(self) -> str:
+        return CLASSES[self.klass]
+
+
+@dataclass
+class Decision:
+    provider: str
+    action: str                          # apply | hold | idle
+    reason: str
+    ranked: list = field(default_factory=list)
+    preferred: Optional[str] = None
+    switched: bool = False
+    state: dict = field(default_factory=dict)
+
+    def changes(self) -> dict:
+        """Priority writes needed: {auth name: new priority}."""
+        if self.action != "apply":
+            return {}
+        return {r.account.name: r.new_priority for r in self.ranked
+                if r.new_priority is not None and r.new_priority != r.account.priority}
+
+
+def _rule(policy: dict, name: str) -> dict:
+    return policy.get("rules", {}).get(name, {})
+
+
+def _on(policy: dict, name: str) -> bool:
+    return bool(_rule(policy, name).get("enabled"))
+
+
+def _parse_time(value) -> Optional[datetime]:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def matches(account: Account, ref: str) -> bool:
+    """An alias or auth name refers to this account."""
+    return bool(ref) and ref in (account.alias, account.name)
+
+
+def effective_resets(account: Account, policy: dict, now: datetime):
+    """5-hour and weekly reset times after applying active reset overrides."""
+    usage = account.usage
+    five, week = usage.five_reset, usage.week_reset
+    notes = []
+    if _on(policy, "reset_overrides"):
+        for item in policy.get("overrides", []):
+            if not matches(account, item.get("account", "")):
+                continue
+            at = _parse_time(item.get("resets_at"))
+            if at is None or at <= now:
+                continue                 # expired overrides are ignored
+            if item.get("window") == "five_hour" and (five is None or at < five):
+                five = at
+                notes.append(f"5h reset override {at.isoformat()}")
+            elif item.get("window") == "weekly" and (week is None or at < week):
+                week = at
+                notes.append(f"weekly reset override {at.isoformat()}")
+    return five, week, notes
+
+
+def _remaining(used: Optional[float], reset: Optional[datetime], now: datetime) -> float:
+    # A window whose reset time has passed has started again.
+    if reset is not None and reset <= now:
+        return 100.0
+    return max(0.0, 100.0 - float(used or 0.0))
+
+
+def _minutes_until(at: Optional[datetime], now: datetime) -> Optional[float]:
+    return None if at is None else (at - now).total_seconds() / 60.0
+
+
+def classify(account: Account, policy: dict, now: datetime) -> Ranked:
+    usage = account.usage
+    five_reset, week_reset, notes = effective_resets(account, policy, now)
+    five_rem = _remaining(usage.five_used, five_reset, now)
+    week_rem = _remaining(usage.week_used, week_reset, now)
+    five_min = _minutes_until(five_reset, now)
+    reasons = list(notes)
+
+    head = _rule(policy, "five_hour_headroom")
+    grace = float(head.get("reset_grace_minutes", 0) or 0)
+
+    if account.cooling:
+        klass = COOLING
+        reasons.append("proxy marks it unavailable")
+    elif (usage.limit_reached and not (five_reset is not None and five_reset <= now)) \
+            or five_rem <= 0 or week_rem <= 0:
+        klass = EXHAUSTED
+        reasons.append("usage limit reached")
+    elif head.get("enabled") and five_rem < float(head.get("min_remaining_pct", 20)) \
+            and not (five_min is not None and 0 < five_min <= grace):
+        klass = LOW_5H
+        reasons.append(f"5h left {five_rem:.0f}% < {head.get('min_remaining_pct')}%")
+    else:
+        klass = OK
+
+    if _on(policy, "expiring_weekly_first"):
+        min_hours = float(_rule(policy, "expiring_weekly_first").get("min_hours", 1) or 1)
+        if week_reset is None or week_reset <= now:
+            hours = 7 * 24.0             # unknown or fresh window: a full week
+        else:
+            hours = max(min_hours, (week_reset - now).total_seconds() / 3600.0)
+        score = week_rem / hours
+    else:
+        score = week_rem
+
+    return Ranked(account, klass, score, five_rem, week_rem, five_reset, week_reset, reasons)
+
+
+def over_limit(account: Account, limit: dict, policy: dict, now: datetime):
+    """(below, reason, until) for an account with a limit switched on.
+
+    below is None when usage is unknown. until is the latest reset of the
+    windows under the floor: by then both are fresh again."""
+    if account.usage is None:
+        return None, "usage unknown", None
+    # Usage only grows within a window, so an old reading still proves an
+    # account is below its floor (until that window resets); only "above the
+    # floor" needs a fresh reading.
+    max_age = policy.get("fetch", {}).get("passive_max_age_minutes")
+    observed = account.usage.observed_at
+    stale = bool(max_age and observed and now - observed > timedelta(minutes=max_age))
+    five_reset, week_reset, _ = effective_resets(account, policy, now)
+    low, unknown = [], False
+    for window, label, used, reset in (
+        ("five_hour", "5h", account.usage.five_used, five_reset),
+        ("weekly", "week", account.usage.week_used, week_reset)):
+        cfg = window_settings(limit, window)
+        if not cfg["enabled"]:
+            continue
+        if used is None and not (reset is not None and reset <= now):
+            unknown = True
+            continue
+        if stale and reset is None:
+            continue                     # cannot tell whether this window has reset since
+        left, floor = _remaining(used, reset, now), cfg["min_remaining_pct"]
+        if left < floor:
+            low.append((label, left, reset, floor))
+    if stale and not low:
+        return None, "usage too old to apply a limit", None
+    if not low:
+        return (None, "usage unknown", None) if unknown else (False, "", None)
+    if len({floor for _, _, _, floor in low}) == 1:
+        reason = "limit: " + ", ".join(f"{label} left {left:.0f}%" for label, left, _, _ in low) + f" < {low[0][3]:.0f}%"
+    else:
+        reason = "limit: " + ", ".join(f"{label} left {left:.0f}% < {floor:.0f}%" for label, left, _, floor in low)
+    resets = [reset for _, _, reset, _ in low if reset is not None]
+    return True, reason, max(resets) if len(resets) == len(low) and not unknown else None
+
+
+def _sort_key(r: Ranked):
+    return (r.klass, -r.score, -r.five_rem, r.account.name)
+
+
+def _manual_order(policy: dict, provider: str) -> list[str]:
+    raw = policy.get("first_choice", {}).get(provider, "")
+    return [p.strip() for p in raw.split(",") if p.strip()] if isinstance(raw, str) else []
+
+
+def _manual_index(r: Ranked, refs: list[str]) -> int:
+    return next((i for i, ref in enumerate(refs) if matches(r.account, ref)), len(refs))
+
+
+def _assign_priorities(order: list, policy: dict) -> None:
+    pri = policy.get("priorities", {})
+    top = int(pri.get("preferred", 100))
+    step = int(pri.get("step", 10))
+    low = int(pri.get("minimum", 10))
+    for index, ranked in enumerate(order):
+        ranked.new_priority = max(low, top - step * index) if index else top
+
+
+def decide(provider: str, accounts: list, policy: dict, state: dict, now: datetime) -> Decision:
+    """Rank one provider's accounts and choose the priorities to publish."""
+    state = dict(state or {})
+    candidates = [a for a in accounts if a.provider == provider and not a.disabled]
+    if not policy.get("enabled", True):
+        return Decision(provider, "idle", "controller disabled in policy", state=state)
+    if not candidates:
+        return Decision(provider, "idle", "no enabled accounts", state=state)
+    missing = [a.alias or a.name for a in candidates if a.usage is None]
+    if missing:
+        # Never act on partial knowledge: keep whatever the proxy has now.
+        return Decision(provider, "hold", "usage unavailable for " + ", ".join(missing), state=state)
+
+    ranked = sorted((classify(a, policy, now) for a in candidates), key=_sort_key)
+    incumbent_name = state.get("preferred")
+    incumbent = next((r for r in ranked if r.account.name == incumbent_name), None)
+    refs = _manual_order(policy, provider)
+    if refs:
+        ranked.sort(key=lambda r: (r.klass, _manual_index(r, refs)))   # stable: score order among unlisted
+        chosen = ranked[0]
+        first = min(ranked, key=lambda r: _manual_index(r, refs))
+        why = "manual order" if chosen is first else f"manual order: {first.account.alias or first.account.name} is {first.class_name}"
+        switched = incumbent is not chosen
+        if not switched:
+            why += ", unchanged"
+    else:
+        best = ranked[0]
+        chosen, switched, why = best, incumbent is None or incumbent is not best, "best ranked"
+        flap = _rule(policy, "anti_flapping")
+        if flap.get("enabled") and incumbent is not None and incumbent is not best:
+            since = _parse_time(state.get("since"))
+            interval = timedelta(minutes=float(flap.get("min_interval_minutes", 60)))
+            margin = float(flap.get("margin_pct", 25)) / 100.0
+            clear_margin = best.score > incumbent.score * (1 + margin) + 1e-9
+            if best.klass < incumbent.klass:
+                why = f"incumbent dropped to {incumbent.class_name}"
+            elif not clear_margin:
+                chosen, switched, why = incumbent, False, "anti-flapping: margin not reached"
+            elif since is not None and now - since < interval:
+                chosen, switched, why = incumbent, False, "anti-flapping: minimum interval not reached"
+            else:
+                why = "clear score margin"
+        elif incumbent is best:
+            switched, why = False, "unchanged"
+
+    order = [chosen] + [r for r in ranked if r is not chosen]
+    _assign_priorities(order, policy)
+    state["preferred"] = chosen.account.name
+    if switched or not state.get("since"):
+        state["since"] = now.isoformat()
+    return Decision(provider, "apply", why, order, chosen.account.name, switched and incumbent is not None, state)

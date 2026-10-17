@@ -1,0 +1,11 @@
+[Unit]
+Description=CLIProxyAPI usage-aware account priorities (one cycle)
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Settings and secrets: see bin/cliproxy-usage (settings file, agent-secret).
+ExecStart=/usr/bin/python3 -I @ROOT@/bin/cliproxy-usage run --scheduled --quiet
+TimeoutStartSec=150
+Nice=10
+UMask=0077

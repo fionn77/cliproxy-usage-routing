@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Entry point.
+
+Reads the installation's settings from ~/.config/cliproxy-usage/env (or
+$CLIPROXY_USAGE_ENV): KEY=value lines, which never override the environment.
+A command that needs a secret and does not have it re-runs itself under
+`agent-secret exec` when that tool is installed, so the value never appears in
+arguments, output or files. Without agent-secret, provide the secret in the
+environment (for example a systemd EnvironmentFile readable only by you).
+"""
+import os
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from usage_controller.cli import NEEDS_KEY, main  # noqa: E402
+
+SETTINGS = Path(os.environ.get("CLIPROXY_USAGE_ENV", Path.home() / ".config/cliproxy-usage/env"))
+# Variable -> agent-secret name (overridable in the settings file).
+SECRETS = {"CLIPROXY_MANAGEMENT_KEY": ("CLIPROXY_MANAGEMENT_KEY_SECRET", "cliproxy/management-key"),
+           "CLIPROXY_MQTT_PASSWORD": ("CLIPROXY_MQTT_PASSWORD_SECRET", "cliproxy/mqtt-password")}
+
+
+def load_settings() -> None:
+    if not SETTINGS.is_file():
+        return
+    for line in SETTINGS.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def needed(args) -> str | None:
+    if not args:
+        return None
+    if args[0] == "ha-publish":
+        return "CLIPROXY_MQTT_PASSWORD"
+    return "CLIPROXY_MANAGEMENT_KEY" if args[0] in NEEDS_KEY else None
+
+
+if __name__ == "__main__":
+    load_settings()
+    args = sys.argv[1:]
+    var = needed(args)
+    tool = shutil.which("agent-secret") or shutil.which("agent-secret", path=str(Path.home() / ".local/bin"))
+    if var and not os.environ.get(var) and tool:
+        setting, default = SECRETS[var]
+        os.execv(tool, [tool, "exec", os.environ.get(setting, default), "--env", var, "--",
+                        sys.executable, "-I", str(Path(__file__).resolve()), *args])
+    main(args)

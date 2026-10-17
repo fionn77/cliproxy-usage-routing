@@ -1,0 +1,401 @@
+# cliproxy-usage-routing
+
+Usage-aware account selection for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
+
+CLIProxyAPI can pool several subscription accounts per provider (Claude,
+Codex). This project decides which account of a provider serves **new**
+conversations, from each account's real 5-hour and weekly usage and reset
+times, and publishes that choice as credential `priority` through the
+Management API. It can also switch an account off before it runs out (a
+per-window limit), and shows everything on a page inside the proxy's
+dashboard. Running conversations never move: the proxy's session affinity
+keeps a bound session on its account regardless of priority.
+
+Parts:
+
+- `usage_controller/`: the controller (stdlib Python 3.10+), run every 15
+  seconds by a systemd user timer.
+- `plugin/usage-routing/`: a passive CLIProxyAPI plugin (Go, C shared library)
+  that adds the **Usage routing** page and the settings form.
+- `ha-card/`, `usage_controller/home_assistant.py`: optional Home Assistant
+  sensors, phone notifications, a dashboard card and a widget image over MQTT.
+
+See [PORTABLE.md](PORTABLE.md) for every requirement and what is not yet
+generic.
+
+## Install
+
+Requirements: Linux with systemd (user units), Python 3.10+, Docker (to build
+the plugin), CLIProxyAPI v8 with plugins enabled and its Management API on
+loopback, and the management key.
+
+1. Settings: create `~/.config/cliproxy-usage/env` (mode 0600, no secrets):
+
+   ```sh
+   CLIPROXY_DIR=/srv/docker/cliproxy            # the proxy's data directory (holds config.yaml)
+   # CLIPROXY_MANAGEMENT_URL=http://127.0.0.1:8317/v0/management
+   # CLIPROXY_DEFER_UNITS=my-updater.service    # system units that restart the proxy; runs wait for them
+   # CLIPROXY_TIMEZONE=Europe/Berlin            # default: the system time zone
+   # CLIPROXY_STATUS_URL=https://...            # the Usage routing page as your phone reaches it (Home Assistant links)
+   # CLIPROXY_MQTT_HOST=192.0.2.10              # Home Assistant's MQTT broker; enables the mirror
+   # CLIPROXY_MQTT_USER=cliproxy-usage
+   ```
+
+2. Secrets: the management key goes in `CLIPROXY_MANAGEMENT_KEY` (and the
+   broker password in `CLIPROXY_MQTT_PASSWORD`). If
+   [agent-secret](PORTABLE.md#6-secrets) is installed, `bin/cliproxy-usage`
+   injects them from `cliproxy/management-key` and `cliproxy/mqtt-password`
+   (names overridable with `CLIPROXY_MANAGEMENT_KEY_SECRET` /
+   `CLIPROXY_MQTT_PASSWORD_SECRET`), so they never appear in arguments,
+   output or files. Otherwise supply them through a systemd `EnvironmentFile`
+   readable only by you.
+
+3. Proxy side: create `$CLIPROXY_DIR/plugins` and `$CLIPROXY_DIR/usage-status`
+   (0755), mount them read-only into the container at
+   `/CLIProxyAPI/plugins` and `/CLIProxyAPI/usage-status`, and set
+   `plugins.enabled: true`.
+
+4. Install and load:
+
+   ```sh
+   scripts/install.sh                         # tests, CLI link, user units, timer
+   plugin/usage-routing/build.sh --install    # Go tests + c-shared build in golang:1.24-bookworm
+   cliproxy-usage run --quiet                 # writes limit_fields into the status file
+   cliproxy-usage dashboard-init              # adds the switches and limits to the plugin config
+   docker restart cliproxy                    # load the plugin
+   ```
+
+   The proxy logs `pluginhost: plugin registered plugin_id=usage-routing`.
+   The host rejects a plugin with any empty metadata field.
+
+Verify: `cliproxy-usage status` lists every account with usage and a class;
+`systemctl --user list-timers cliproxy-usage.timer` shows the next run;
+`systemctl --user is-active cliproxy-usage.path` is `active`.
+
+An executable `local/install-hook.sh` (untracked) runs before the units change,
+for a setup's own schedule registry or monitoring.
+
+## Why an external controller, not a scheduler plugin
+
+CLIProxyAPI v8 has a plugin `scheduler.pick` hook. It was rejected because:
+
+- In `pickNextLegacy` (`sdk/cliproxy/auth/conductor_selection.go`) the plugin
+  runs **before** the session-affinity selector, and when it handles a pick
+  the selector is skipped entirely. A plugin would have to re-implement
+  session affinity (explicit session IDs, prefix matching, subagent
+  inheritance) or move running conversations.
+- It runs in-process as a C-ABI shared library: a fault can take the proxy
+  down, and the scheduler API changed several times in a few weeks.
+- The native mechanism already has the needed semantics: an established
+  binding outranks priority; priority decides cold bindings, requests without
+  a session and post-failover rebinding; failover is automatic when a bound
+  credential becomes unavailable. Priority edits through
+  `PATCH /auth-files/fields` persist in the auth file and do not invalidate
+  bindings.
+
+So the controller only uses the Management API: `GET /auth-files`,
+`POST /api-call` (provider usage endpoints through the stored credential, as
+the dashboard's Quota page does), `PATCH /auth-files/fields` (`priority`) and,
+for account limits only, `PATCH /auth-files/status` (`disabled`). The plugin
+only adds a page and a settings form.
+
+## Account limits: independent floors per window
+
+Each account has separate 5-hour and weekly switches and percentages. When an
+enabled window has less than its own percentage left, the controller disables
+the credential. The proxy then serves new and running conversations from the
+provider's other accounts; when every account of the provider is stopped or
+disabled, requests to it fail until a window resets. The controller re-enables
+the account once every enabled window is back above its limit (it keeps
+reading a disabled account's usage through `api-call`); if that read fails, it
+re-enables at the recorded reset time.
+
+- It only re-enables accounts it disabled itself (`stopped` in the state
+  file). An account disabled by hand is never touched; one re-enabled by hand
+  while still below its limit is disabled again at the next run, so switch the
+  limit off instead.
+- Switching a window's limit off releases its hold, provided no other enabled
+  window is below its own limit. Switching the `controller` master switch off
+  releases every account the controller holds.
+- A limit stops an account on any reading that shows it below the floor, even
+  an old one: usage only grows within a window, so an old reading is a lower
+  bound until that window resets. Releasing it, or deciding that it is still
+  above the floor, needs usage at most 15 minutes old.
+- Between provider polls, the proxy's response headers (passive usage) keep an
+  account in use current, so a stop follows within one 15-second cycle plus
+  requests already in flight. Each changed reading is logged
+  (`journalctl --user -u cliproxy-usage`, `usage:` lines) to trace a late stop.
+- Only accounts with an alias have a limit. A new alias's fields appear on the
+  Plugins page after the next run and a proxy restart (the plugin declares its
+  fields at load time from `limit_fields` in the status file).
+
+## Manual account order
+
+Drag a card by its handle (or use the arrow keys on it), or type a number in
+its **Priority** field, to set the order of a provider's accounts; **Use
+automatic order** clears it. The order saves and applies immediately and only
+affects new conversations.
+
+A saved order is followed strictly. The first listed account takes new
+conversations until it drops out of the `ok` class: under the 5-hour headroom,
+used up, or cooling down. It also stops taking them when a limit disables it.
+Then the next account takes over, and the first resumes once it recovers.
+Scores, expiring-weekly-first and anti-flapping apply only to the automatic
+order. Unlisted accounts follow the listed ones.
+
+The 5-hour headroom (default 30% left, unless the window resets within 15
+minutes) and anti-flapping's score margin and minimum interval (25%, 60
+minutes) are edited inline in their **Routing settings** cards
+(`five_hour_min_remaining_pct`, `five_hour_reset_grace_minutes` 0–300,
+`anti_flapping_margin_pct` 0–200, `anti_flapping_min_interval_minutes`). Each
+editable card shows **Reset to default** when it differs from `DEFAULTS` in
+`policy.py`.
+
+The order is stored as `first_choice_claude` / `first_choice_codex`
+(comma-separated aliases, empty for automatic), mapped to `first_choice` in
+the policy.
+
+Bars are solid for usage left. The stretch between usage left and even pace
+(the share of the window's time still to run) is striped: red on the empty
+track when behind pace, dark green over the fill when ahead. Gaps under two
+points are not drawn. The fill below an enabled limit (the reserve the
+account cannot use) is faded and follows the limit line while it is dragged.
+Hovering over or tapping a bar explains the part under the pointer.
+
+## The dashboard plugin
+
+`plugin/usage-routing` declares no scheduler, executor or request hook. It
+provides:
+
+- **Settings on the Plugins page.** Its `ConfigFields` render as a form under
+  Plugins → usage-routing and are stored in `plugins.configs.usage-routing` in
+  the proxy config. The controller reads that subtree each run through
+  `GET /v8/management/config/plugins/configs/usage-routing` (never the rest of
+  the config, which holds client keys) and overlays it on the policy file.
+  Fields: `controller`, `limit_<alias>_five_hour[_pct]`,
+  `limit_<alias>_weekly[_pct]` per account (alias with `_` for `-`),
+  `expiring_weekly_first`, `five_hour_headroom` and its settings,
+  `anti_flapping` and its settings, `reset_overrides`,
+  `usage_refresh_seconds` (0/15/30/60/120/300), `first_choice_<provider>`,
+  and the internal `usage_refresh_request` and `rename_account`
+  (`dashboard_fields()` in `usage_controller/policy.py`). Invalid values are
+  ignored with a warning. CLI changes write there too, and to the policy file
+  as a fallback copy.
+- **A "Usage routing" menu page** at
+  `/v0/resource/plugins/usage-routing/status`, rendered from
+  `$CLIPROXY_DIR/usage-status/status.json`, which every run writes
+  (`usage_controller/status_page.py`). It shows % **left** with each account's
+  limit on its bars, reset times, ordinal priorities and per-window pace
+  (more than five points above elapsed time is over pace, more than five
+  below under pace). The selected account is highlighted for **new
+  conversations**.
+  - **Usage updates** sets provider polling to 15/30 seconds, 1 minute
+    (default), 2/5 minutes or Manual only. Claude's usage endpoint is asked
+    live at most every 5 minutes per account (`fetch.min_live_seconds`),
+    because it answers HTTP 429 to minute-level polling. A failed live check
+    shows the newest passive or cached reading up to 30 minutes old
+    (`cache_max_age_minutes`), with its time once it is over 5 minutes old.
+    **Update usage now** shortens the Claude spacing to one minute;
+    rate-limit backoff (5, 10, 20 … 60 minutes) still applies.
+  - The browser checks the cached status every second and patches values
+    without a reload; hidden tabs pause. The page follows the dashboard's
+    dark/light theme.
+  - Plugin resource pages are not authenticated by the proxy, so the file
+    holds only short names, numbers and reasons. Anyone who can reach the
+    proxy port can read it.
+- **Inline editing on that page.** Each window has its own toggle,
+  percentage and Save button; an enabled limit shows a draggable red line.
+  The pencil next to a name renames the account. Saves use
+  `PATCH /v8/management/config/plugins/configs/usage-routing`, signed with the
+  management key the dashboard keeps in this browser (`localStorage`
+  `cli-proxy-auth`, only present with "Remember password"); otherwise the page
+  asks for the key and keeps it in `sessionStorage` for the tab. Without a
+  valid key the page stays read-only. The page's one script is allowed by a
+  SHA-256 CSP hash (`connect-src 'self'`), computed at build time.
+- **`cliproxy-usage.path`** watches `$CLIPROXY_DIR` (the readable parent of
+  the root-only `config.yaml`) and starts `cliproxy-usage-settings.service`
+  at once on a save. The watch is non-recursive, so auth and status writes in
+  child directories do not trigger it. The controller never writes
+  `config.yaml`, so it cannot loop.
+
+Mount `plugins` and `usage-status` read-only, so the plugin store cannot
+install anything. If an upstream update rejects the plugin (ABI or schema
+change), the page and form disappear but the stored values stay, and the
+controller keeps reading them.
+
+## How a decision is made
+
+On each cycle, deterministic scoring per provider, with no model calls:
+
+1. Read each enabled (or limit-stopped) account's usage: live when a poll is
+   due (Claude `/api/oauth/usage`, Codex `wham/usage`), else the proxy's
+   recorded rate-limit headers or the last reading. Failed polls back off.
+2. Apply account limits (above). A stopped account leaves the ranking. If any
+   remaining enabled account has no usage data, **hold**: change no
+   priorities.
+3. Put each account in a class, best first: `ok`, `low-5h`, `exhausted`,
+   `cooling` (proxy marks it unavailable).
+4. Follow the manual order if one is saved; otherwise score within a class:
+   with expiring-weekly-first, weekly % left per hour until the weekly reset;
+   otherwise weekly % left. Anti-flapping keeps the current account unless the
+   best one is clearly better and the minimum interval has passed.
+5. Preferred gets priority 100, the rest 90, 80, … (minimum 10) in rank
+   order, so the proxy's failover follows the ranking. Only changed values
+   are written. Disabled accounts are left untouched.
+
+## Options
+
+All live in one policy file, `~/.config/cliproxy-usage/policy.json`
+(`CLIPROXY_USAGE_POLICY`; created on the first change; missing keys use
+`DEFAULTS` in `usage_controller/policy.py`).
+
+| CLI name | Default | Behaviour |
+|---|---|---|
+| `controller` | on | Master switch. Off: read-only, no priority writes; accounts stopped by a limit are re-enabled. |
+| `expiring-weekly-first` | on | Prefer weekly capacity that expires soonest (use it or lose it). |
+| `five-hour-headroom` | on | Avoid accounts with < `min_remaining_pct` (30) % of the 5-hour window left, unless it resets within `reset_grace_minutes` (15). |
+| `anti-flapping` | on | Switch preferred account only on a `margin_pct` (25) % better score and at most every `min_interval_minutes` (60). |
+| `reset-overrides` | **off** | Entries "account X actually resets at T" (five_hour or weekly) replace the reported reset time while T is in the future and earlier than reported. |
+
+Window limits are **off** for every account by default, at 15 %.
+
+Old shared settings (`limits.ALIAS.enabled` / `min_remaining_pct` and the old
+`limit_<alias>` / `_pct` dashboard keys) remain migration fallbacks; the
+per-window `five_hour` and `weekly` objects take precedence.
+
+### Account names
+
+The proxy labels accounts by e-mail address, which must not appear on the
+page. So each run (`usage_controller/naming.py`) gives a newly signed-in
+account `<provider>-<mail domain>`, for example `codex-outlook`, then `-2`,
+`-3`, and saves it in `aliases` with an off limit entry. Rename with the
+pencil on the Usage routing page or `cliproxy-usage rename OLD NEW`; limits,
+manual order, overrides and dashboard fields move to the new name.
+
+## Commands
+
+`cliproxy-usage` (linked into `~/.local/bin`) reads the settings file and
+injects secrets as described under Install.
+
+```sh
+cliproxy-usage status              # live usage, resets, priority, class, options (no writes)
+cliproxy-usage status --cached     # the last run, no network
+cliproxy-usage run --dry-run       # decision table without writing
+cliproxy-usage limit claude-work on 15   # set both windows to 15 % left
+cliproxy-usage limit claude-work on 25 --window five_hour
+cliproxy-usage limit claude-work off
+cliproxy-usage set five-hour-headroom.min_remaining_pct 20
+cliproxy-usage set first_choice.claude claude-work,claude-gmail
+cliproxy-usage set first_choice.claude '""'         # automatic
+cliproxy-usage override add claude-work weekly 2026-10-16T09:00 announced early reset
+cliproxy-usage override list | remove N | prune
+cliproxy-usage rename claude-gmail claude-home
+cliproxy-usage policy              # effective policy
+```
+
+## Home Assistant (optional): sensors, widgets and phone notifications
+
+`usage_controller/home_assistant.py` mirrors `status.json` into Home
+Assistant over MQTT, using a broker-only login (for example on the Mosquitto
+app). It holds no Home Assistant token and reads only the status file, never
+the proxy, so a broken link cannot affect routing. `usage_controller/mqtt.py`
+is a minimal stdlib MQTT 3.1.1 client.
+
+- **Trigger:** `cliproxy-usage-ha.path` starts `cliproxy-usage-ha.service`
+  (`cliproxy-usage ha-publish`) on every status write. Transient broker
+  failures exit 0; the service fails only after 30 minutes without a
+  successful publish.
+- **Entities** (retained MQTT discovery, one device per account and per
+  provider):
+  - Per account: `sensor.cliproxy_<account>_5h_left`, `_week_left`, `_left`
+    (the lower of the two), `_5h_reset`, `_week_reset` and `_status`
+    (available, cooling, paused, used_up or off; attributes carry back time,
+    rank, limit, reason, pace and the card's fields).
+  - Per provider: `sensor.cliproxy_<provider>_summary`
+    (e.g. `gmail 100% · work 59%`), `_available_accounts`, `_routing_to`,
+    `_next_account_back` and `_usage_checked`.
+  - States are sent when they change, plus every 10 minutes; `expire_after`
+    makes them unavailable after an hour without data.
+- **Notifications:** transitions go to `cliproxy/usage/event` (QoS 1, not
+  retained): an account paused at its limit or used up (with the reset time),
+  available again, or a provider with no usable account left (high importance,
+  `CLIProxy alerts` channel). Ordinary drift sends nothing. Each account and
+  provider has its own `tag`, so a newer message replaces the older one.
+- **Dashboard card:** `ha-card/cliproxy-usage-card.js`
+  (`type: custom:cliproxy-usage-card`) draws the Usage routing cards from the
+  `_status` sensors. It is read-only; its header links to `link:` or
+  `CLIPROXY_STATUS_URL`. Copy it to `/config/www/` (or paste the one-line
+  installer from `ha-card/make-installer.sh` into a terminal on Home
+  Assistant and compare the printed SHA-256), then add the Lovelace module
+  resource `/local/cliproxy-usage-card.js?v=<sha prefix>`; bump `v` after each
+  reinstall.
+- **Phone widget:** `usage_controller/widget_image.py` (Pillow) draws compact
+  cards as `image.cliproxy_usage_cards`; add it with the Companion app's
+  Picture widget. Text alternative: a Template widget with
+  `{{ states('sensor.cliproxy_claude_summary') }}`.
+
+**Set up** with a temporary Home Assistant admin token in `HASS_TOKEN` (and
+`HASS_URL`); revoke it afterwards:
+
+```sh
+python3 -I scripts/setup-home-assistant.py inspect        # version, MQTT, notify services, broker logins
+python3 -I scripts/setup-home-assistant.py broker-login   # add the login; restarts Mosquitto
+python3 -I scripts/setup-home-assistant.py automation notify.mobile_app_<phone>
+scripts/install.sh                                        # enables the mirror once CLIPROXY_MQTT_HOST is set
+cliproxy-usage ha-publish --test-event
+```
+
+Verify: `systemctl --user is-active cliproxy-usage-ha.path`;
+`~/.local/state/cliproxy-usage/home-assistant.json` has a fresh `ok_at` and
+no `failing_since`; a test event reaches the phone.
+
+Remove: `systemctl --user disable --now cliproxy-usage-ha.path`, delete the
+MQTT devices in Home Assistant, the automation and the broker login.
+
+## Files and schedule
+
+- Settings: `~/.config/cliproxy-usage/env`. Policy:
+  `~/.config/cliproxy-usage/policy.json`. State (preferred account, accounts
+  stopped by a limit, backoff, sanitized usage cache, last decision; no
+  tokens or keys): `~/.local/state/cliproxy-usage/state.json`
+  (`CLIPROXY_USAGE_STATE`).
+- `cliproxy-usage.timer`: a lightweight check every 15 seconds.
+  `run --scheduled` polls providers only when the saved interval is due;
+  `run --settings-only` applies saved settings without provider calls.
+  Provider polling holds a poll lock outside the short state commit lock, so
+  settings commit during slow network calls; each commit re-reads the latest
+  settings. Runs wait while a unit in `CLIPROXY_DEFER_UNITS` is active and
+  skip when the proxy is unreachable. A run takes seconds; the service
+  timeout is 150 seconds.
+- Journal: `journalctl --user -u cliproxy-usage` (aliases only).
+
+## Stop or roll back
+
+```sh
+cliproxy-usage disable controller   # stop writing, keep the timer
+cliproxy-usage reset-priorities     # all managed accounts back to priority 0 (plain round-robin)
+systemctl --user disable --now cliproxy-usage.timer cliproxy-usage.path
+```
+
+If usage polling breaks after a proxy update (Management API change), the
+controller holds the last priorities and logs the error; the proxy keeps
+routing and failing over on its own. Priorities live in the auth files.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -t .   # never touches the live policy (tests/__init__.py)
+plugin/usage-routing/build.sh                # Go vet, tests and build
+```
+
+## Known limits
+
+- Only Claude and Codex usage parsers exist. Model-scoped weekly windows
+  (e.g. Claude `seven_day_opus`) are not scored; the overall weekly window is.
+- Usage from direct (non-pooled) logins of the same accounts is included,
+  because the provider usage endpoints report the whole account.
+- Priority shapes cold bindings only; it cannot move an existing session.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

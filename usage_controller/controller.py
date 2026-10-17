@@ -1,0 +1,370 @@
+"""One control cycle: read accounts and usage, decide, publish priorities.
+
+State (~/.local/state/cliproxy-usage/state.json) keeps the preferred account
+per provider for anti-flapping, the accounts the controller disabled for their
+limit (`stopped`), per-account fetch backoff, and the last decision table for
+`status --cached`. It never holds tokens or keys.
+
+Only accounts listed in `stopped` are ever re-enabled: an account someone
+disabled by hand stays disabled.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from dataclasses import asdict
+from pathlib import Path
+
+from . import localtime
+from . import policy as policy_mod
+from . import usage as usage_mod
+from .mgmt import Management, ManagementError
+from .scoring import Account, Usage, decide, over_limit
+
+STATE_DIR = Path(os.environ.get("CLIPROXY_USAGE_STATE", Path.home() / ".local/state/cliproxy-usage"))
+STATE_PATH = STATE_DIR / "state.json"
+# System units that replace or restart the proxy (an updater, say); scheduled
+# cycles wait while one is active. Space-separated, from the settings file.
+DEFER_UNITS = tuple(os.environ.get("CLIPROXY_DEFER_UNITS", "").split())
+FIRST_BACKOFF = timedelta(minutes=5)
+LOCAL = localtime.LOCAL
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def load_state(path: Path | None = None) -> dict:
+    path = path or STATE_PATH
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_state(state: dict, path: Path | None = None) -> None:
+    path = path or STATE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".state-")
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream, indent=2, default=str)
+            stream.write("\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+@contextmanager
+def run_lock(wait=False, name="lock"):
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(STATE_DIR / name, "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def deferring_unit() -> str | None:
+    # The updater units are oneshot: while they run they are "activating".
+    for unit in DEFER_UNITS:
+        result = subprocess.run(["systemctl", "is-active", unit], check=False,
+                                capture_output=True, text=True)
+        if result.stdout.strip() in {"active", "activating", "deactivating", "reloading"}:
+            return unit
+    return None
+
+
+def _cooling(auth_file: dict) -> bool:
+    if auth_file.get("unavailable"):
+        return True
+    # Model-scoped cooldowns (e.g. an unsupported model) do not block the account.
+    return any(c.get("scope") != "model" for c in auth_file.get("cooldowns") or [])
+
+
+def _priority(auth_file: dict) -> int:
+    try:
+        return int(auth_file.get("priority") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def fetch_usage(api: Management, provider: str, auth_file: dict, policy: dict,
+                fetch_state: dict, now: datetime, record: bool, state: dict | None = None,
+                manual: bool = False):
+    """Live usage when due, else the newer of fresh passive headers and the last reading.
+
+    Live calls per account are spaced by `min_live_seconds` for the provider
+    (a manual "Update usage now" waits only `manual_min_live_seconds`) and back
+    off after failures. Updates that state when record.
+    """
+    name = auth_file["name"]
+    entry = dict(fetch_state.get(name) or {})
+    cfg = policy["fetch"]
+    error = None
+    spacing = (cfg.get("min_live_seconds") or {}).get(provider, 0)
+    if manual:
+        spacing = min(spacing, cfg.get("manual_min_live_seconds", 60))
+    next_after, live_at = entry.get("next_after"), entry.get("live_at")
+    if next_after and datetime.fromisoformat(next_after) > now:
+        error = f"backing off until {_local(next_after)}"
+    elif spacing and live_at and (now - datetime.fromisoformat(live_at)).total_seconds() < spacing:
+        pass  # checked live recently enough; not an error
+    else:
+        call = usage_mod.usage_request(provider, auth_file)
+        try:
+            if call is None:
+                raise ValueError("no usage endpoint for this provider")
+            status, body = api.api_call(call)
+            if status == 429:
+                raise ValueError("the provider rate-limited the usage check (HTTP 429)")
+            if status != 200:
+                raise ValueError(f"usage endpoint HTTP {status}")
+            result = usage_mod.parse_live(provider, body, now)
+            if record:
+                fetch_state[name] = {"live_at": now.isoformat()}
+            return result, None
+        except (ManagementError, ValueError) as exc:
+            error = str(exc)
+            if record:
+                failures = int(entry.get("failures", 0)) + 1
+                wait = min(FIRST_BACKOFF * 2 ** (failures - 1), timedelta(minutes=cfg["backoff_max_minutes"]))
+                fetch_state[name] = {**({"live_at": live_at} if live_at else {}), "failures": failures,
+                                     "next_after": (now + wait).isoformat(), "last_error": error}
+    passive = usage_mod.parse_passive(provider, auth_file, now, cfg["passive_max_age_minutes"])
+    cached = cached_usage(state or {}, name, now, cfg.get("cache_max_age_minutes", cfg["passive_max_age_minutes"]))
+    usage = max((u for u in (passive, cached) if u), key=lambda u: u.observed_at, default=None)
+    if error and usage:
+        # Traffic headers often keep the reading current; only an old one needs a note.
+        if now - usage.observed_at <= timedelta(minutes=5):
+            error = None
+        else:
+            error = f"live usage: {error}; showing the reading from {_local(usage.observed_at)}"
+    return usage, error
+
+
+def _local(at) -> str:
+    at = datetime.fromisoformat(at) if isinstance(at, str) else at
+    return f"{at.astimezone(LOCAL):%H:%M}"
+
+
+def cached_usage(state: dict, name: str, now: datetime, max_age_minutes: int):
+    data = dict(state.get("usage_cache", {}).get(name) or {})
+    if not data or not data.get("observed_at"):
+        return None
+    for key in ("observed_at", "five_reset", "week_reset"):
+        if data.get(key):
+            data[key] = datetime.fromisoformat(data[key])
+    if now - data["observed_at"] > timedelta(minutes=max_age_minutes):
+        return None
+    return Usage(**data)
+
+
+def poll_due(policy: dict, state: dict, now: datetime) -> bool:
+    if policy["usage_refresh_request"] != state.get("usage_refresh_request", 0):
+        return True
+    interval = policy["usage_refresh_seconds"]
+    last = state.get("usage_checked_at")
+    return bool(interval and (not last or (now - datetime.fromisoformat(last)).total_seconds() >= interval - 1))
+
+
+def collect(api: Management, policy: dict, state: dict, now: datetime, record: bool,
+            cached_only=False, observations=None, manual=False):
+    """Accounts for every configured provider plus fetch notes."""
+    fetch_state = state.setdefault("fetch", {})
+    stopped = state.setdefault("stopped", {})
+    accounts, notes = [], {}
+    for auth_file in api.auth_files():
+        provider = auth_file.get("provider") or auth_file.get("type")
+        if provider not in policy["providers"] or auth_file.get("runtime_only"):
+            continue
+        name = auth_file["name"]
+        disabled = bool(auth_file.get("disabled")) or auth_file.get("status") == "disabled"
+        held = disabled and name in stopped
+        if not disabled and record:
+            stopped.pop(name, None)      # re-enabled by hand: no longer ours
+        usage = None
+        # Usage is still readable for a disabled credential; held accounts need it to resume.
+        if not disabled or held:
+            if observations is not None:
+                usage, error = observations.get(name, (None, "usage pending next poll"))
+            elif cached_only:
+                usage = cached_usage(state, name, now, policy["fetch"].get(
+                    "cache_max_age_minutes", policy["fetch"]["passive_max_age_minutes"]))
+                passive = usage_mod.parse_passive(provider, auth_file, now, policy["fetch"]["passive_max_age_minutes"])
+                if passive and (not usage or passive.observed_at > usage.observed_at):
+                    usage = passive
+                error = None if usage else "usage unavailable; waiting for a fresh poll"
+                if usage and now - usage.observed_at > timedelta(minutes=policy["fetch"]["passive_max_age_minutes"]):
+                    error = f"showing the reading from {_local(usage.observed_at)}; waiting for a fresh poll"
+            else:
+                usage, error = fetch_usage(api, provider, auth_file, policy, fetch_state, now, record,
+                                           state, manual)
+            if record and usage:
+                state.setdefault("usage_cache", {})[name] = {
+                    key: value.isoformat() if isinstance(value, datetime) else value
+                    for key, value in asdict(usage).items()}
+            if error:
+                notes[name] = error
+        accounts.append(Account(name=name, provider=provider, alias=policy_mod.alias_of(policy, name),
+                                disabled=disabled, held=held, cooling=_cooling(auth_file),
+                                priority=_priority(auth_file), usage=usage))
+    return accounts, notes
+
+
+def enforce_limits(api: Management, accounts: list, policy: dict, state: dict,
+                   now: datetime, dry_run: bool) -> tuple[list, list]:
+    """Disable accounts below their limit and re-enable held ones that recovered.
+
+    Updates each Account in place so the ranking that follows sees the result.
+    With the controller switched off it only releases the accounts it holds."""
+    stopped = state.setdefault("stopped", {})
+    actions, errors = [], []
+    for account in accounts:
+        if account.disabled and not account.held:
+            continue                     # disabled by hand
+        limit = policy_mod.limit_for(policy, account.alias) if policy.get("enabled", True) else None
+        if limit is None:
+            below, reason, until = False, "limit off", None
+        else:
+            below, reason, until = over_limit(account, limit, policy, now)
+        if below is None and account.held:
+            held_until = stopped.get(account.name, {}).get("until")
+            if held_until and datetime.fromisoformat(held_until) <= now:
+                below, reason = False, "window reset"
+        if below and not account.held:
+            action, disabled = "stopped", True
+        elif below is False and account.held:
+            action, disabled = "resumed", False
+        else:
+            if below and account.held:
+                stopped[account.name] = {**stopped.get(account.name, {}), "reason": reason,
+                                         "until": until.isoformat() if until else None}
+            continue
+        if not dry_run:
+            try:
+                api.set_disabled(account.name, disabled)
+            except ManagementError as exc:
+                errors.append(f"{account.alias or account.name}: {exc}")
+                continue
+        account.disabled = account.held = disabled
+        if disabled:
+            stopped[account.name] = {"since": now.isoformat(), "reason": reason,
+                                     "until": until.isoformat() if until else None}
+        else:
+            stopped.pop(account.name, None)
+        actions.append({"account": account.alias or account.name, "action": action, "reason": reason})
+    return actions, errors
+
+
+def _left(usage) -> tuple:
+    """Rounded (5-hour, weekly) % left of a Usage or its cached dict."""
+    get = usage.get if isinstance(usage, dict) else lambda key: getattr(usage, key)
+    return tuple(None if get(key) is None else round(100 - get(key)) for key in ("five_used", "week_used"))
+
+
+def table(accounts, decisions, notes, now, stopped=None) -> list:
+    """Sanitized rows for status output and the state file."""
+    rows = []
+    for account in accounts:
+        decision = decisions.get(account.provider)
+        ranked = next((r for r in (decision.ranked if decision else []) if r.account is account), None)
+        usage = account.usage
+        # Reset times after overrides when ranked, else as reported.
+        five_reset = ranked.five_reset if ranked else (usage.five_reset if usage else None)
+        week_reset = ranked.week_reset if ranked else (usage.week_reset if usage else None)
+        held = (stopped or {}).get(account.name) if account.held else None
+        rows.append({
+            "provider": account.provider,
+            "account": account.alias or account.name,
+            "name": account.name,
+            "enabled": not account.disabled,
+            "stopped": bool(held),
+            "until": held.get("until") if held else None,
+            "cooling": account.cooling,
+            "priority": account.priority,
+            "new_priority": ranked.new_priority if ranked else None,
+            "preferred": bool(decision and decision.preferred == account.name),
+            "class": ranked.class_name if ranked else ("stopped" if held else None),
+            "score": round(ranked.score, 3) if ranked else None,
+            "five_used": usage.five_used if usage else None,
+            "five_reset": five_reset.isoformat() if five_reset else None,
+            "week_used": usage.week_used if usage else None,
+            "week_reset": week_reset.isoformat() if week_reset else None,
+            "source": usage.source if usage else None,
+            "reasons": ranked.reasons if ranked else ([held["reason"]] if held and held.get("reason") else []),
+            "note": notes.get(account.name),
+        })
+    return rows
+
+
+def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Management | None = None,
+          cached_only=False, observations=None, poll_state=None) -> dict:
+    """Run one decision cycle. Returns a sanitized report."""
+    now = now or now_utc()
+    state = load_state()
+    seen = {name: _left(u) for name, u in state.get("usage_cache", {}).items()}
+    if poll_state is not None:
+        state["fetch"] = poll_state.get("fetch", {})
+        state["usage_cache"] = {**state.get("usage_cache", {}), **poll_state.get("usage_cache", {})}
+        state["usage_checked_at"] = poll_state["usage_checked_at"]
+        state["usage_refresh_request"] = poll_state["usage_refresh_request"]
+    api = api or Management(timeout=policy["fetch"]["timeout_seconds"])
+    accounts, notes = collect(api, policy, state, now, record=not dry_run,
+                              cached_only=cached_only, observations=observations)
+    if not cached_only and observations is None:
+        state["usage_checked_at"] = now.isoformat()
+        state["usage_refresh_request"] = policy["usage_refresh_request"]
+    limit_actions, errors = enforce_limits(api, accounts, policy, state, now, dry_run)
+    providers_state = state.setdefault("providers", {})
+    decisions, writes = {}, {}
+    for provider in policy["providers"]:
+        decision = decide(provider, accounts, policy, providers_state.get(provider, {}), now)
+        decisions[provider] = decision
+        changes = decision.changes()
+        if dry_run or not changes:
+            if decision.action == "apply" and not dry_run:
+                providers_state[provider] = decision.state
+            continue
+        # Raise the preferred account first, then lower the rest.
+        ordered = sorted(changes.items(), key=lambda item: -item[1])
+        try:
+            for name, value in ordered:
+                api.set_priority(name, value)
+                writes[name] = value
+            providers_state[provider] = decision.state
+        except ManagementError as exc:
+            errors.append(f"{provider}: {exc}")
+    rows = table(accounts, decisions, notes, now, state.get("stopped"))
+    report = {
+        "at": now.isoformat(),
+        "usage_checked_at": state.get("usage_checked_at"),
+        "usage_refresh_request": state.get("usage_refresh_request", 0),
+        "dry_run": dry_run,
+        "decisions": {p: {"action": d.action, "reason": d.reason, "preferred": d.preferred,
+                          "switched": d.switched} for p, d in decisions.items()},
+        "writes": writes,
+        "limits": limit_actions,
+        "pending_limits": [a.alias for a in accounts
+                           if policy.get("enabled", True) and a.alias
+                           and (not a.disabled or a.held)
+                           and (limit := policy_mod.limit_for(policy, a.alias)) is not None
+                           and over_limit(a, limit, policy, now)[0] is None],
+        "errors": errors,
+        "accounts": rows,
+        # Changed readings, so a late stop can be traced in the journal afterwards.
+        "usage_changes": [f"{a.alias or a.name} 5h {left[0]}% left, week {left[1]}% left ({a.usage.source})"
+                          for a in accounts if a.usage and (left := _left(a.usage)) != seen.get(a.name)],
+    }
+    if not dry_run:
+        state["last_run"] = report
+        save_state(state)
+    return report

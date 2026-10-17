@@ -1,0 +1,266 @@
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from usage_controller import cli, controller, policy as policy_mod, status_page
+from tests.fixtures import sample_policy
+from tests.test_usage_and_controller import BODIES, NOW, FakeAPI, files
+
+
+class DashboardFields(unittest.TestCase):
+    def test_first_choice_validates_aliases_and_can_be_cleared(self):
+        p = sample_policy()
+        self.assertEqual(policy_mod.apply_dashboard(p, {'first_choice_claude': 'claude-work'}), [])
+        self.assertEqual(p['first_choice']['claude'], 'claude-work')
+        for invalid in ('unknown-account', True, 123, ['claude-work']):
+            self.assertEqual(policy_mod.apply_dashboard(p, {'first_choice_claude': invalid}), ['first_choice_claude'])
+            self.assertEqual(p['first_choice']['claude'], 'claude-work')
+        self.assertEqual(policy_mod.apply_dashboard(p, {'first_choice_claude': 'claude-work, claude-gmail,claude-work'}), [])
+        self.assertEqual(p['first_choice']['claude'], 'claude-work,claude-gmail')
+        self.assertEqual(policy_mod.order_of(p, 'claude'), ['claude-work', 'claude-gmail'])
+        self.assertEqual(policy_mod.apply_dashboard(p, {'first_choice_claude': 'claude-work,nobody'}), ['first_choice_claude'])
+        self.assertEqual(policy_mod.apply_dashboard(p, {'first_choice_claude': ''}), [])
+        self.assertEqual(p['first_choice']['claude'], '')
+
+    def test_headroom_grace_minutes_field(self):
+        p = sample_policy()
+        self.assertEqual(policy_mod.apply_dashboard(p, {'five_hour_reset_grace_minutes': 20,
+                                                        'five_hour_min_remaining_pct': 30}), [])
+        self.assertEqual(p['rules']['five_hour_headroom'], {'enabled': True, 'min_remaining_pct': 30, 'reset_grace_minutes': 20})
+        for bad in (301, -1, 2.5, True, '20'):
+            self.assertEqual(policy_mod.apply_dashboard(p, {'five_hour_reset_grace_minutes': bad}), ['five_hour_reset_grace_minutes'])
+        self.assertEqual(policy_mod.dashboard_values(p)['five_hour_reset_grace_minutes'], 20)
+        head = next(o for o in status_page.options(p) if o['field'] == 'five_hour_headroom')
+        self.assertEqual([(i['field'], i['value']) for i in head['inputs']],
+                         [('five_hour_min_remaining_pct', 30), ('five_hour_reset_grace_minutes', 20)])
+
+    def test_anti_flapping_fields_and_defaults_for_reset(self):
+        p = sample_policy()
+        self.assertEqual(policy_mod.apply_dashboard(p, {'anti_flapping_margin_pct': 150,
+                                                        'anti_flapping_min_interval_minutes': 0}), [])
+        self.assertEqual(p['rules']['anti_flapping'], {'enabled': True, 'min_interval_minutes': 0, 'margin_pct': 150})
+        self.assertEqual(policy_mod.apply_dashboard(p, {'anti_flapping_margin_pct': 201}), ['anti_flapping_margin_pct'])
+        flap = next(o for o in status_page.options(p) if o['field'] == 'anti_flapping')
+        self.assertEqual([(i['value'], i['default']) for i in flap['inputs']], [(150, 25), (0, 60)])
+        head = next(o for o in status_page.options(p) if o['field'] == 'five_hour_headroom')
+        self.assertEqual([i['default'] for i in head['inputs']], [30, 15])
+
+    def test_overlay_valid_values_and_ignore_bad_ones(self):
+        p = sample_policy()
+        ignored = policy_mod.apply_dashboard(p, {
+            "limit_claude_work": True, "limit_claude_work_pct": 20,
+            "controller": "yes", "five_hour_min_remaining_pct": 150,
+            "limit_codex_plus_pct": True, "anti_flapping": False,
+            "enabled": True, "priority": 0,  # host-owned plugin fields, not ours
+        })
+        self.assertTrue(p["limits"]["claude-work"]["enabled"])
+        self.assertEqual(p["limits"]["claude-work"]["min_remaining_pct"], 20)
+        self.assertFalse(p["rules"]["anti_flapping"]["enabled"])
+        self.assertTrue(p["enabled"])  # "yes" ignored, default kept
+        self.assertEqual(p["rules"]["five_hour_headroom"]["min_remaining_pct"], 30)  # default kept
+        self.assertEqual(sorted(ignored), ["controller", "five_hour_min_remaining_pct",
+                                           "limit_codex_plus_pct"])
+        policy_mod.validate(p)
+
+    def test_whole_float_accepted_for_numbers(self):
+        p = sample_policy()
+        self.assertEqual(policy_mod.apply_dashboard(p, {"limit_claude_work_pct": 10.0}), [])
+        self.assertEqual(p["limits"]["claude-work"]["min_remaining_pct"], 10)
+        self.assertEqual(policy_mod.apply_dashboard(p, {"limit_claude_work_pct": 10.5}),
+                         ["limit_claude_work_pct"])
+
+    def test_values_round_trip(self):
+        p = sample_policy()
+        values = policy_mod.dashboard_values(p)
+        self.assertEqual(set(values), set(policy_mod.dashboard_fields(p)))
+        q = sample_policy()
+        self.assertEqual(policy_mod.apply_dashboard(q, values), [])
+        self.assertEqual(policy_mod.dashboard_values(q), values)
+        for alias in p["limits"]:
+            for window in policy_mod.WINDOWS:
+                self.assertEqual(policy_mod.window_settings(p["limits"][alias], window),
+                                 policy_mod.window_settings(q["limits"][alias], window))
+
+    def test_independent_windows_override_legacy_values(self):
+        p = sample_policy()
+        policy_mod.apply_dashboard(p, {"limit_claude_work": True, "limit_claude_work_pct": 17,
+                                      "limit_claude_work_weekly": False,
+                                      "limit_claude_work_five_hour_pct": 25})
+        limit = p["limits"]["claude-work"]
+        self.assertEqual(policy_mod.window_settings(limit, "five_hour"), {"enabled": True, "min_remaining_pct": 25})
+        self.assertEqual(policy_mod.window_settings(limit, "weekly"), {"enabled": False, "min_remaining_pct": 17})
+        policy_mod.validate(p)
+        limit["weekly"]["min_remaining_pct"] = 101
+        with self.assertRaises(ValueError):
+            policy_mod.validate(p)
+
+    def test_cli_names_map_to_fields(self):
+        sample = sample_policy()
+        def f(option, setting=""):
+            return policy_mod.dashboard_field(option, setting, sample)
+        self.assertEqual(f("controller"), "controller")
+        self.assertEqual(f("reset-overrides"), "reset_overrides")
+        self.assertEqual(f("limits", "claude-work.enabled"), "limit_claude_work")
+        self.assertEqual(f("limits", "claude-work.min_remaining_pct"), "limit_claude_work_pct")
+        self.assertEqual(f("five-hour-headroom", "min_remaining_pct"), "five_hour_min_remaining_pct")
+        self.assertEqual(f("anti-flapping", "margin_pct"), "anti_flapping_margin_pct")
+        self.assertIsNone(f("expiring-weekly-first", "min_hours"))  # file-only setting
+        self.assertIsNone(f("teleport"))
+
+    def test_plugin_declares_the_same_fields(self):
+        source = (Path(__file__).resolve().parents[1] / "plugin/usage-routing/main.go").read_text()
+        for field in policy_mod.DASHBOARD_FIELDS:
+            if field == "usage_refresh_request":
+                continue  # Internal nonce for Update usage now, not a form setting.
+            self.assertIn(f'{{"{field}", ', source)
+
+
+class FakeMgmt:
+    def __init__(self, values):
+        self.values, self.patches = values, []
+
+    def plugin_config(self, plugin_id):
+        return copy.deepcopy(self.values)
+
+    def patch_plugin_config(self, plugin_id, values):
+        self.patches.append((plugin_id, values))
+
+
+class LoadPolicy(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "policy.json"
+        patcher = mock.patch.object(policy_mod, "POLICY_PATH", self.path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        policy_mod.save(sample_policy(), self.path)
+
+    def run_with(self, values, command="run"):
+        fake = FakeMgmt(values)
+        with mock.patch.object(cli, "Management", lambda **kw: fake), \
+             mock.patch.object(policy_mod, "load", lambda path=None: sample_policy()):
+            return cli.load_policy(command), fake
+
+    def test_dashboard_wins(self):
+        (policy, source), _ = self.run_with({"limit_claude_work": True})
+        self.assertEqual(source, "dashboard")
+        self.assertTrue(policy["limits"]["claude-work"]["enabled"])
+
+    def test_missing_dashboard_config_falls_back(self):
+        (policy, source), _ = self.run_with(None)
+        self.assertEqual(source, "policy file")
+        self.assertFalse(policy["limits"]["claude-work"]["enabled"])
+
+    def test_switch_writes_dashboard_and_file(self):
+        fake = FakeMgmt({})
+        with mock.patch.object(cli, "Management", lambda **kw: fake):
+            p = policy_mod.load(self.path)
+            cli.cmd_switch(mock.Mock(option="reset-overrides"), p, True)
+            cli.cmd_set(mock.Mock(key="five-hour-headroom.min_remaining_pct", value="12"), p)
+            cli.cmd_limit(mock.Mock(account="claude-work", setting=["on", "20"]), p)
+            cli.cmd_set(mock.Mock(key="first_choice.claude", value="claude-work"), p)
+        self.assertEqual(fake.patches, [("usage-routing", {"reset_overrides": True}),
+                                        ("usage-routing", {"five_hour_min_remaining_pct": 12}),
+                                        ("usage-routing", {"limit_claude_work": True, "limit_claude_work_pct": 20,
+                                            "limit_claude_work_five_hour": True, "limit_claude_work_five_hour_pct": 20,
+                                            "limit_claude_work_weekly": True, "limit_claude_work_weekly_pct": 20}),
+                                        ('usage-routing', {'first_choice_claude': 'claude-work'})])
+        saved = json.loads(self.path.read_text())
+        self.assertTrue(saved["rules"]["reset_overrides"]["enabled"])
+        self.assertEqual(saved["limits"]["claude-work"], {"enabled": True, "min_remaining_pct": 20})
+        with mock.patch.object(cli, "Management", lambda **kw: fake), self.assertRaises(ValueError):
+            cli.cmd_set(mock.Mock(key="five-hour-headroom.min_remaining_pct", value="140"), p)
+        with mock.patch.object(cli, "Management", lambda **kw: fake), self.assertRaises(ValueError):
+            cli.cmd_limit(mock.Mock(account="claude-work", setting=["140"]), p)
+        with mock.patch.object(cli, "Management", lambda **kw: fake), self.assertRaises(ValueError):
+            cli.cmd_limit(mock.Mock(account="nobody", setting=["on"]), p)
+
+    def test_cli_window_edit_leaves_other_window_unchanged(self):
+        p = policy_mod.load(self.path)
+        policy_mod.apply_dashboard(p, {"limit_claude_work_weekly": True, "limit_claude_work_weekly_pct": 9})
+        fake = FakeMgmt({})
+        with mock.patch.object(cli, "Management", lambda **kw: fake):
+            cli.cmd_limit(cli.build_parser().parse_args(["limit", "claude-work", "on", "24", "--window", "five_hour"]), p)
+        self.assertEqual(fake.patches, [("usage-routing", {"limit_claude_work_five_hour": True,
+                                                          "limit_claude_work_five_hour_pct": 24})])
+        self.assertEqual(policy_mod.window_settings(p["limits"]["claude-work"], "weekly"),
+                         {"enabled": True, "min_remaining_pct": 9})
+
+    def test_init_migrates_live_shared_limit_instead_of_file_defaults(self):
+        fake = FakeMgmt({"limit_claude_work": True, "limit_claude_work_pct": 17})
+        with mock.patch.object(cli, "Management", lambda **kw: fake):
+            cli.cmd_dashboard_init(None, policy_mod.load(self.path))
+        added = fake.patches[0][1]
+        self.assertNotIn("limit_claude_work", added)
+        for window in policy_mod.WINDOWS:
+            switch, pct = policy_mod.limit_fields("claude-work", window)
+            self.assertTrue(added[switch])
+            self.assertEqual(added[pct], 17)
+
+
+class StatusPage(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        patcher = mock.patch.object(controller, "STATE_PATH", self.dir / "state.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.policy = sample_policy()
+        self.policy["aliases"] = {"claude-work": "claude-work.json"}
+
+    def build(self):
+        report = controller.cycle(self.policy, dry_run=False, now=NOW, api=FakeAPI(files(), BODIES))
+        return status_page.build(report, self.policy, "dashboard")
+
+    def test_shows_left_not_used_and_hides_file_names(self):
+        data = self.build()
+        claude = next(p for p in data["providers"] if p["name"] == "claude")
+        self.assertEqual(claude["preferred"], "claude-work")
+        work = next(a for a in claude["accounts"] if a["account"] == "claude-work")
+        self.assertEqual(work["five_left"], "53%")  # 47% used
+        self.assertEqual(work["five_pct"], 53.0)
+        self.assertTrue(work["five_in"].startswith("in ") or work["five_in"] in ("passed", ""))
+        text = json.dumps(data)
+        for name in ("claude-work.json", "claude-gmail.json", "codex-plus.json", "@"):
+            self.assertNotIn(name, text)
+        self.assertIn("(unnamed account)", text)
+        self.assertEqual(len(data["options"]), 5)
+        self.assertEqual([o["field"] for o in data["options"]],
+                         ["controller", "expiring_weekly_first", "five_hour_headroom", "anti_flapping", "reset_overrides"])
+        self.assertEqual(work["five_limit"], {"field": "limit_claude_work_five_hour",
+                         "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15})
+        self.assertEqual(work["week_limit"]["field"], "limit_claude_work_weekly")
+        self.assertIn({"account": "claude-work (weekly)", "switch": "limit_claude_work_weekly",
+                       "pct": "limit_claude_work_weekly_pct"}, data["limit_fields"])
+
+    def test_scrub_hides_file_names_and_addresses(self):
+        names = {"claude-work@example.com.json": "claude-work"}
+        text = status_page.scrub("usage unavailable for claude-work@example.com.json; ask x@y.org", names)
+        self.assertEqual(text, "usage unavailable for claude-work; ask (hidden)")
+
+    def test_cards_follow_manual_order(self):
+        self.policy["first_choice"]["claude"] = "claude-work"
+        data = self.build()
+        claude = next(p for p in data["providers"] if p["name"] == "claude")
+        self.assertEqual(claude["accounts"][0]["account"], "claude-work")
+        self.assertTrue(claude["manual_order"])
+        self.assertEqual([a["position"] for a in claude["accounts"]], list(range(1, len(claude["accounts"]) + 1)))
+
+    def test_write_atomic_and_skips_missing_dir(self):
+        data = self.build()
+        target = self.dir / "status" / "status.json"
+        self.assertFalse(status_page.write(data, target))
+        target.parent.mkdir()
+        self.assertTrue(status_page.write(data, target))
+        self.assertEqual(json.loads(target.read_text())["at"], data["at"])
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+        self.assertEqual([p.name for p in target.parent.iterdir()], ["status.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()

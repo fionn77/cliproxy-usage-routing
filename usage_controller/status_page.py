@@ -1,0 +1,275 @@
+"""Display-ready status for the dashboard's "Usage routing" page.
+
+After each timer run the controller writes this file into the proxy's
+usage-status directory, mounted read-only into the container, where the
+usage-routing plugin renders it. Plugin pages are not authenticated, so it
+holds only account short names, percentages, times and reasons: no auth file
+names, e-mail addresses, tokens or keys.
+"""
+from __future__ import annotations
+
+import json
+import re
+import os
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+from . import localtime
+from . import policy as policy_mod
+
+# The plugin reads this file inside the proxy's data directory (CLIPROXY_DIR).
+STATUS_PATH = Path(os.environ.get("CLIPROXY_USAGE_STATUS") or
+                   Path(os.environ.get("CLIPROXY_DIR", "/srv/docker/cliproxy")) / "usage-status/status.json")
+LOCAL = localtime.LOCAL
+
+
+def when(iso: str | None, now: datetime) -> str:
+    if not iso:
+        return "-"
+    at = datetime.fromisoformat(iso)
+    delta = (at - now).total_seconds()
+    if delta <= 0:
+        return f"{at.astimezone(LOCAL):%a %H:%M} (passed)"
+    span = f"{delta / 3600:.1f}h" if delta >= 3600 else f"{delta / 60:.0f}m"
+    return f"{at.astimezone(LOCAL):%a %H:%M} (in {span})"
+
+
+def left(used) -> str:
+    return "-" if used is None else f"{max(0.0, 100 - used):.0f}%"
+
+
+def left_pct(used) -> float | None:
+    """Remaining share for the page's usage bars, 0-100, or None when unknown."""
+    return None if used is None else round(min(100.0, max(0.0, 100 - used)), 1)
+
+
+def reset_parts(iso: str | None, now: datetime) -> tuple[str, str]:
+    """("Thu 17:49", "in 4.2h") for the cards; ("", "") when unknown."""
+    if not iso:
+        return "", ""
+    at = datetime.fromisoformat(iso)
+    delta = (at - now).total_seconds()
+    if delta <= 0:
+        return f"{at.astimezone(LOCAL):%a %H:%M}", "passed"
+    span = f"{delta / 3600:.1f}h" if delta >= 3600 else f"{delta / 60:.0f}m"
+    return f"{at.astimezone(LOCAL):%a %H:%M}", f"in {span}"
+
+
+def pace(used, reset: str | None, seconds: int, now: datetime) -> dict:
+    """Compare usage with elapsed time, unless the window is exhausted.
+
+    Expired or missing observations cannot establish the current window's pace.
+    The marker is the share of time left, matching bars that show quota left.
+    """
+    unknown = {"state": "unknown", "label": "Pace unavailable until usage and reset time are known", "time_left": None}
+    if used is None or not reset:
+        return unknown
+    remaining = (datetime.fromisoformat(reset) - now).total_seconds()
+    if remaining <= 0 or remaining > seconds:
+        return unknown
+    time_left = remaining / seconds * 100
+    elapsed = 100 - time_left
+    used = min(100, max(0, used))
+    if used == 100:
+        return {"state": "exhausted", "label": "Limit reached: no allowance left until this window resets",
+                "time_left": round(time_left, 1)}
+    gap = used - elapsed
+    state = "ahead" if gap > 5 else "under" if gap < -5 else "on"
+    label = {"ahead": "Over pace", "under": "Under pace", "on": "On pace"}[state]
+    label += f": {used:.1f}% used, {elapsed:.1f}% of the window elapsed"
+    if state == "on":
+        label += " (within 5 percentage points)"
+    return {"state": state, "label": label, "time_left": round(time_left, 1)}
+
+
+def routing_ranks(rows: list[dict]) -> dict:
+    """Ordinal display of proxy priority tiers; disabled accounts do not rank.
+
+    Equal native priorities remain tied. Proxy routing values are unchanged.
+    """
+    def priority(row):
+        return row["priority"] if row["new_priority"] is None else row["new_priority"]
+    tiers = sorted({priority(r) for r in rows if r["enabled"] and not r.get("stopped")}, reverse=True)
+    return {r["name"]: str(tiers.index(priority(r)) + 1)
+            for r in rows if r["enabled"] and not r.get("stopped")}
+
+
+def _input(before: str, field: str, value: int, low: int, high: int, after: str) -> dict:
+    """A number field inside a rule's sentence; `default` feeds Reset to default."""
+    path = policy_mod.DASHBOARD_FIELDS[field]
+    default = policy_mod.DEFAULTS
+    for key in path:
+        default = default[key]
+    return {"before": before, "field": field, "value": value, "min": low, "max": high,
+            "after": after, "default": default}
+
+
+def options(policy: dict) -> list[dict]:
+    rules = policy["rules"]
+    head, flap = rules["five_hour_headroom"], rules["anti_flapping"]
+    return [
+        {"field": "controller", "label": "Controller", "on": policy["enabled"],
+         "detail": "Polls usage at the selected interval; applies saved limits immediately."},
+        {"field": "expiring_weekly_first", "label": "Expiring weekly first", "on": rules["expiring_weekly_first"]["enabled"],
+         "detail": "Use weekly allowance that resets soonest first (automatic order only)."},
+        {"field": "five_hour_headroom", "label": "5-hour headroom", "on": head["enabled"],
+         "detail": f"Avoid accounts with under {head['min_remaining_pct']}% of 5h left "
+                   f"unless it resets within {head['reset_grace_minutes']} min.",
+         # Editable on the page: sentence parts around number fields.
+         "inputs": [_input("Avoid accounts under", "five_hour_min_remaining_pct", head["min_remaining_pct"], 0, 100, "% of 5h left"),
+                    _input("unless it resets within", "five_hour_reset_grace_minutes", head["reset_grace_minutes"], 0, 300, "min")]},
+        {"field": "anti_flapping", "label": "Anti-flapping", "on": flap["enabled"],
+         "detail": f"Switch only on a {flap['margin_pct']}% margin, at most every {flap['min_interval_minutes']}m "
+                   "(automatic order only).",
+         "inputs": [_input("Switch only to an account scoring", "anti_flapping_margin_pct", flap["margin_pct"], 0, 200, "% better"),
+                    _input("at most every", "anti_flapping_min_interval_minutes", flap["min_interval_minutes"], 0, 1440, "min")],
+         "note": "Automatic order only."},
+        {"field": "reset_overrides", "label": "Reset overrides", "on": rules["reset_overrides"]["enabled"],
+         "detail": f"{len(policy['overrides'])} announced reset time(s) entered."},
+    ]
+
+
+def limit_fields(policy: dict) -> list[dict]:
+    """Per-account limit fields the plugin declares on the Plugins page."""
+    out = []
+    for alias in policy["limits"]:
+        for window in policy_mod.WINDOWS:
+            switch, pct = policy_mod.limit_fields(alias, window)
+            label = "5-hour" if window == "five_hour" else "weekly"
+            out.append({"account": f"{alias} ({label})", "switch": switch, "pct": pct})
+    return out
+
+
+def limit_controls(policy: dict, alias: str, window: str) -> dict:
+    """Independent inline editor for a single window."""
+    limit = policy.get("limits", {}).get(alias)
+    if not limit:
+        return {"field": "", "pct_field": "", "on": False, "value": 15}
+    switch, pct = policy_mod.limit_fields(alias, window)
+    cfg = policy_mod.window_settings(limit, window)
+    return {"field": switch, "pct_field": pct, "on": cfg["enabled"], "value": cfg["min_remaining_pct"]}
+
+
+def limit_text(policy: dict, alias: str) -> str:
+    limit = policy_mod.limit_for(policy, alias)
+    if not limit:
+        return ""
+    return " · ".join(f"{label} {cfg['min_remaining_pct']}%" if cfg["enabled"] else f"{label} off"
+                      for w, label in (("five_hour", "5h"), ("weekly", "week"))
+                      for cfg in [policy_mod.window_settings(limit, w)])
+
+
+def display_name(row: dict) -> str:
+    """Short name only; auth file names carry e-mail addresses."""
+    return row["account"] if row["account"] != row["name"] else "(unnamed account)"
+
+
+EMAIL = re.compile(r"[^\s/:]+@[^\s/:]+")
+
+
+def scrub(text: str, names: dict) -> str:
+    """Swap auth file names for short names; hide any other e-mail address.
+    Reasons, notes and errors can quote file names, and the page is public on the tailnet."""
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, names[name])
+    return EMAIL.sub("(hidden)", text)
+
+
+def build(report: dict, policy: dict, settings_source: str) -> dict:
+    now = datetime.fromisoformat(report["at"])
+    names = {row["name"]: display_name(row) for row in report["accounts"]}
+    providers = []
+    for provider, decision in report["decisions"].items():
+        accounts = []
+        rows = [r for r in report["accounts"] if r["provider"] == provider]
+        ranks = routing_ranks(rows)
+        for row in rows:
+            priority = row["priority"] if row["new_priority"] is None else row["new_priority"]
+            accounts.append({
+                "account": display_name(row),
+                "preferred": row["preferred"],
+                "enabled": row["enabled"],
+                "stopped": row.get("stopped", False),
+                "limit": limit_text(policy, row["account"]),
+                "five_limit": limit_controls(policy, row["account"], "five_hour"),
+                "week_limit": limit_controls(policy, row["account"], "weekly"),
+                "priority": str(priority),
+                "rank": ranks.get(row["name"], "—"),
+                "class": row["class"] or "-",
+                "five_left": left(row["five_used"]),
+                "five_reset": when(row["five_reset"], now),
+                "week_left": left(row["week_used"]),
+                "week_reset": when(row["week_reset"], now),
+                "five_pct": left_pct(row["five_used"]),
+                "week_pct": left_pct(row["week_used"]),
+                "five_at": reset_parts(row["five_reset"], now)[0],
+                "five_in": reset_parts(row["five_reset"], now)[1],
+                "week_at": reset_parts(row["week_reset"], now)[0],
+                "week_in": reset_parts(row["week_reset"], now)[1],
+                # Machine-readable times for the Home Assistant publisher.
+                "five_reset_iso": row["five_reset"] or "",
+                "week_reset_iso": row["week_reset"] or "",
+                "stopped_until": row.get("until") or "",
+                "five_pace": pace(row["five_used"], row["five_reset"], 5 * 3600, now),
+                "week_pace": pace(row["week_used"], row["week_reset"], 7 * 24 * 3600, now),
+                "score": "-" if row["score"] is None else f"{row['score']:.2f}",
+                "reasons": [scrub(r, names) for r in row["reasons"]],
+                "note": scrub(row["note"] or "", names),
+            })
+        # Cards follow the manual order when one is saved, else the routing order;
+        # `position` is what the page's drag handles and number fields edit.
+        order = policy_mod.order_of(policy, provider)
+        seen = list(accounts)
+        if order:
+            accounts.sort(key=lambda a: (order.index(a["account"]) if a["account"] in order else len(order),
+                                         seen.index(a)))
+        else:
+            accounts.sort(key=lambda a: (int(a["rank"]) if str(a["rank"]).isdigit() else 10**6, seen.index(a)))
+        for index, item in enumerate(accounts, 1):
+            item["position"] = index
+        summary = scrub(decision["reason"], names) + (", switched this run" if decision["switched"] else "")
+        if accounts and all(a["stopped"] or not a["enabled"] for a in accounts) \
+                and any(a["stopped"] for a in accounts):
+            summary = "every account is at its limit or off: requests stop until a window resets"
+        providers.append({"name": provider, "preferred": names.get(decision["preferred"], "-") or "-",
+                          "summary": summary, "accounts": accounts,
+                          "first_choice_field": f"first_choice_{provider}",
+                          "first_choice": policy.get("first_choice", {}).get(provider, ""),
+                          "manual_order": bool(order),
+                          "choices": [r["account"] for r in rows if r["account"] in policy["aliases"]]})
+    return {
+        "at": report["at"],
+        "updated": (f"{datetime.fromisoformat(report["usage_checked_at"]).astimezone(LOCAL):%a %d %b %H:%M:%S}"
+                    if report.get("usage_checked_at") else "not yet"),
+        "usage_checked_at": report.get("usage_checked_at") or report["at"],
+        "usage_refresh_request": report.get("usage_refresh_request", 0),
+        "refresh_seconds": policy["usage_refresh_seconds"],
+        "config_json": json.dumps(policy_mod.dashboard_values(policy), separators=(",", ":")),
+        "pending_limit_fields": json.dumps([field for alias in report.get("pending_limits", [])
+                                            for window in policy_mod.WINDOWS
+                                            for field in policy_mod.limit_fields(alias, window)]),
+        "settings_source": settings_source,
+        "options": options(policy),
+        "limit_fields": limit_fields(policy),
+        "providers": providers,
+        "errors": [scrub(e, names) for e in report.get("errors", [])],
+    }
+
+
+def write(data: dict, path: Path | None = None) -> bool:
+    """Atomic write; False (and nothing written) when the directory is missing."""
+    path = path or STATUS_PATH
+    if not path.parent.is_dir():
+        return False
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".status-")
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(data, stream, indent=1)
+            stream.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return True

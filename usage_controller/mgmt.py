@@ -1,0 +1,75 @@
+"""Minimal CLIProxyAPI Management API client (v0 routes, loopback only).
+
+The management key comes from CLIPROXY_MANAGEMENT_KEY, injected by
+`agent-secret exec`; it is sent only as a request header and never logged.
+Upstream responses fetched through `api-call` are parsed, never printed.
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+
+BASE = os.environ.get("CLIPROXY_MANAGEMENT_URL", "http://127.0.0.1:8317/v0/management")
+NOT_FOUND = object()
+
+
+class ManagementError(RuntimeError):
+    pass
+
+
+class Management:
+    def __init__(self, key: str | None = None, base: str = BASE, timeout: float = 30):
+        self.key = (key if key is not None else os.environ.get("CLIPROXY_MANAGEMENT_KEY", "")).strip()
+        if not self.key:
+            raise ManagementError("CLIPROXY_MANAGEMENT_KEY is not set; run through agent-secret exec")
+        self.base = base.rstrip("/")
+        self.timeout = timeout
+
+    def _request(self, method: str, path: str, body=None, base: str | None = None, missing_ok=False):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request((base or self.base) + path, data=data, method=method)
+        req.add_header("Authorization", f"Bearer {self.key}")
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+                return json.loads(response.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            if missing_ok and exc.code == 404:
+                return NOT_FOUND
+            raise ManagementError(f"{method} {path}: HTTP {exc.code}") from None
+        except (OSError, ValueError) as exc:
+            raise ManagementError(f"{method} {path}: {type(exc).__name__}") from None
+
+    def auth_files(self) -> list:
+        return self._request("GET", "/auth-files").get("files") or []
+
+    def api_call(self, call: dict) -> tuple[int, dict]:
+        """Run an upstream request with a stored credential; returns (status, parsed body)."""
+        result = self._request("POST", "/api-call", call)
+        status = int(result.get("status_code") or 0)
+        try:
+            body = json.loads(result.get("body") or "null")
+        except ValueError:
+            body = None
+        return status, body if isinstance(body, dict) else {}
+
+    @property
+    def v8(self) -> str:
+        return self.base.replace("/v0/management", "/v8/management")
+
+    def plugin_config(self, plugin_id: str) -> dict | None:
+        """plugins.configs.<id> through the v8 config API; None when absent.
+        Reads only this subtree, never the client keys elsewhere in the config."""
+        result = self._request("GET", f"/config/plugins/configs/{plugin_id}", base=self.v8, missing_ok=True)
+        return result if isinstance(result, dict) else None
+
+    def patch_plugin_config(self, plugin_id: str, values: dict) -> None:
+        self._request("PATCH", f"/config/plugins/configs/{plugin_id}", values, base=self.v8)
+
+    def set_priority(self, name: str, priority: int) -> None:
+        self._request("PATCH", "/auth-files/fields", {"name": name, "priority": int(priority)})
+
+    def set_disabled(self, name: str, disabled: bool) -> None:
+        self._request("PATCH", "/auth-files/status", {"name": name, "disabled": bool(disabled)})

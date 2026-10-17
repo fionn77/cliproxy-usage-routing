@@ -1,0 +1,128 @@
+# cliproxy-usage-routing: portability record
+
+What anyone needs to install usage-aware account routing for CLIProxyAPI on
+their own machine. Keep this current: every change that adds a requirement,
+bakes in a setup-specific value or changes how secrets are handled gets a line
+here and in the change log below, in the same step.
+
+This file records the **current** state. "(unverified)" marks items not
+confirmed on a fresh install.
+
+## 1. Platform
+
+- Linux with systemd user units (the controller runs as the owner, no root).
+  Verified on Ubuntu 24.04 amd64; others (unverified).
+- CLIProxyAPI v8 with the native plugin host (schema version: `schemaVersion`
+  in `plugin/usage-routing/main.go`) running in Docker, with `plugins.enabled: true`, its Management API
+  reachable on loopback and the management key known.
+- The proxy's data directory (`CLIPROXY_DIR`, default `/srv/docker/cliproxy`)
+  must be readable by the owner: `cliproxy-usage.path` watches it for
+  settings saves.
+
+## 2. System packages
+
+- `python3` 3.10+ (stdlib only for the controller).
+- Optional Home Assistant widget image: Pillow (`python3-pil`) and DejaVu
+  fonts (`fonts-dejavu-core`, paths in `widget_image.py`).
+- Optional `scripts/setup-home-assistant.py`: `python3-requests`,
+  `python3-websocket`.
+- Plugin build: Docker with the `golang:1.24-bookworm` image (pulled once;
+  `build.sh` runs with `--pull=never`). The plugin targets the proxy image's
+  glibc (Debian bookworm, linux/amd64).
+
+## 3. Proxy-side changes
+
+- `CLIPROXY_DIR/plugins` and `CLIPROXY_DIR/usage-status` (0755), mounted
+  read-only into the container at `/CLIProxyAPI/plugins` and
+  `/CLIProxyAPI/usage-status` (the plugin reads
+  `/CLIProxyAPI/usage-status/status.json`, `statusPath` in `main.go`).
+- `plugins.enabled: true`; the plugin's settings live in
+  `plugins.configs.usage-routing`.
+- The controller writes auth-file `priority` and `disabled` through the
+  Management API; nothing else.
+
+## 4. Users, files and state
+
+- Settings: `~/.config/cliproxy-usage/env` (`CLIPROXY_USAGE_ENV`), KEY=value,
+  no secrets.
+- Policy: `~/.config/cliproxy-usage/policy.json` (`CLIPROXY_USAGE_POLICY`):
+  aliases (auth file names, which contain e-mail addresses), limits, order.
+- State: `~/.local/state/cliproxy-usage/` (`CLIPROXY_USAGE_STATE`):
+  `state.json`, `home-assistant.json`, locks.
+- Status page data: `CLIPROXY_DIR/usage-status/status.json`
+  (`CLIPROXY_USAGE_STATUS`), readable by anyone who can reach the proxy port.
+
+## 5. systemd user units
+
+`scripts/install.sh` installs them with `@ROOT@` (the checkout) and
+`@CLIPROXY_DIR@` filled in:
+
+- `cliproxy-usage.timer` → `cliproxy-usage.service` every 15 seconds.
+- `cliproxy-usage.path` → `cliproxy-usage-settings.service` on a settings save.
+- `cliproxy-usage-ha.path` → `cliproxy-usage-ha.service` on a status write
+  (enabled only when `CLIPROXY_MQTT_HOST` is set).
+
+## 6. Secrets
+
+- `CLIPROXY_MANAGEMENT_KEY` (Management API) and, for Home Assistant,
+  `CLIPROXY_MQTT_PASSWORD` (a broker-only login). Never in arguments, output,
+  files in the checkout or logs.
+- With [agent-secret] installed (`agent-secret exec NAME --env VAR -- cmd`,
+  values in `~/.secrets/NAME`, mode 0600), `bin/cliproxy-usage` injects them
+  from `cliproxy/management-key` and `cliproxy/mqtt-password` (override with
+  `CLIPROXY_MANAGEMENT_KEY_SECRET` / `CLIPROXY_MQTT_PASSWORD_SECRET`).
+- Without it: a systemd drop-in with `EnvironmentFile=` pointing at a file
+  readable only by the owner (unverified).
+- `scripts/setup-home-assistant.py` needs a temporary HA admin token in
+  `HASS_TOKEN` and generates the broker password into
+  `CLIPROXY_MQTT_PASSWORD_FILE` (default `~/.secrets/cliproxy/mqtt-password`).
+
+[agent-secret]: not yet published; any tool that injects an environment variable works.
+
+## 7. External accounts (roles only, never values)
+
+- Provider subscriptions signed into CLIProxyAPI (Claude, Codex). Usage is read
+  through the proxy's `api-call` with the stored credential.
+- Optional: Home Assistant with an MQTT broker, the Companion app for
+  notifications and widgets.
+
+## 8. Settings (formerly setup-specific values)
+
+| Setting | Default | Used by |
+|---|---|---|
+| `CLIPROXY_DIR` | `/srv/docker/cliproxy` | status path, path unit, plugin install |
+| `CLIPROXY_MANAGEMENT_URL` | `http://127.0.0.1:8317/v0/management` | controller |
+| `CLIPROXY_DEFER_UNITS` | none | units that restart the proxy; runs wait |
+| `CLIPROXY_TIMEZONE` | system zone, else UTC | displayed times |
+| `CLIPROXY_STATUS_URL` | none | HA card link, notification tap target, discovery origin |
+| `CLIPROXY_MQTT_HOST` / `_PORT` / `_USER` | none / 1883 / `cliproxy-usage` | HA mirror |
+| `HASS_URL` | `http://127.0.0.1:8123` | HA setup script |
+
+Setup hooks (schedule registries, monitoring) go in an untracked
+`local/install-hook.sh`.
+
+## 9. Install and update
+
+README "Install". Update: `git pull`, `scripts/install.sh`, and when the
+plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
+
+## 10. Known gaps for a public package
+
+- The plugin targets one proxy plugin ABI (C shared library built
+  for the proxy image's glibc). Upstream changes break it until rebuilt.
+- Only Claude and Codex usage parsers; Claude's usage endpoint rate-limits
+  live checks (5-minute spacing).
+- The status page is unauthenticated (proxy behaviour); it shows aliases and
+  numbers only.
+- No packaged release; installation from a checkout only.
+- Pillow, font paths and the HA setup script's dependencies are not checked
+  by `install.sh`.
+
+## Change log (portability-relevant)
+
+- 2026-10-17: Extracted from a private setup repository. Setup values became
+  settings (`CLIPROXY_DIR`, `CLIPROXY_DEFER_UNITS`, `CLIPROXY_TIMEZONE`,
+  `CLIPROXY_STATUS_URL`, MQTT host); units are templated by `install.sh`;
+  secrets are injected by `bin/cliproxy-usage` instead of hard-coded
+  agent-secret unit lines; schedule-registry code moved to untracked
+  `local/`; tests use a neutral sample installation.

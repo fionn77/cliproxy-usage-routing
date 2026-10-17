@@ -1,0 +1,11 @@
+[Unit]
+Description=Mirror CLIProxyAPI usage status to Home Assistant whenever it is rewritten
+# The usage controller rewrites status.json atomically (rename) after every
+# run; systemd also watches the parent directory, so renames trigger this.
+
+[Path]
+PathChanged=@CLIPROXY_DIR@/usage-status/status.json
+Unit=cliproxy-usage-ha.service
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,212 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func writeStatus(t *testing.T, s status) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "status.json")
+	raw, _ := json.Marshal(s)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRenderEscapesAndHighlightsSelected(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	path := writeStatus(t, status{
+		At: now.Add(-2 * time.Minute).Format(time.RFC3339Nano), Updated: "Thu 14:00", SettingsSource: "dashboard",
+		Options: []option{{Label: "Reserve floor", On: false, Detail: "x"}},
+		Providers: []provider{{Name: "claude", Preferred: "claude-work", Summary: "apply",
+			Accounts: []account{{Account: "claude-work", Preferred: true, Enabled: true, Priority: "100", Rank: "1", Position: 1,
+				Reasons: []string{"<script>alert(1)</script>"}}}}},
+	})
+	out := string(render(loadStatus(path, now)))
+	if strings.Contains(out, "<script>alert") {
+		t.Fatal("reason was not escaped")
+	}
+	if !strings.Contains(out, `class="acct pref"`) || !strings.Contains(out, "Selected for new conversations") {
+		t.Fatal("preferred account not marked")
+	}
+	if !strings.Contains(out, "No data") || !strings.Contains(out, "reset time unknown") {
+		t.Fatal("missing usage not shown as unknown")
+	}
+	for _, old := range []string{"★ Preferred", ">Score<", "Priority <b>100"} {
+		if strings.Contains(out, old) {
+			t.Fatalf("redundant display %q", old)
+		}
+	}
+	if !strings.Contains(out, "Priority <b>1</b>") {
+		t.Fatal("ordinal rank missing")
+	}
+	if strings.Contains(out, "more than 15 minutes old") {
+		t.Fatal("fresh status shown as stale")
+	}
+}
+
+func TestOrderEditorsAndReserveZone(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
+		Providers: []provider{{Name: "claude", FirstChoiceField: "first_choice_claude", ManualOrder: true,
+			Choices: []string{"claude-gmail", "claude-work"},
+			Accounts: []account{
+				{Account: "claude-gmail", Enabled: true, Position: 1,
+					FiveLimit: limitControl{Field: "f", PctField: "fp", On: true, Value: 15}},
+				{Account: "claude-work", Enabled: true, Position: 2}}}}})
+	out := string(render(loadStatus(path, now)))
+	for _, want := range []string{
+		`data-order-field="first_choice_claude"`, `data-choices="claude-gmail,claude-work"`,
+		`class="prio" type="number" min="1" max="2" step="1" value="2"`, `class="grip"`,
+		`class="link order-reset" data-order-field="first_choice_claude"`,
+		`<span class="select"><select id="refresh-interval"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	if strings.Contains(out, "first-choice") {
+		t.Fatal("old first-choice dropdown still rendered")
+	}
+}
+
+func TestMeterWidthAndPacing(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	five, week := 70.4, 123.0
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
+		Providers: []provider{{Name: "claude", Accounts: []account{{Account: "a", Enabled: true, Class: "exhausted",
+			FivePace: paceView{State: "ahead", Label: "Over pace", TimeLeft: &five},
+			FivePct:  &five, WeekPct: &week, FiveAt: "Thu 17:49", FiveIn: "in 4.2h"}}}}})
+	out := string(render(loadStatus(path, now)))
+	for _, want := range []string{"width:70%", "70%", "width:100%", "resets Thu 17:49 · in 4.2h", "Over pace"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+}
+
+func TestScriptMatchesCSPAndEditorsRender(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
+		Options: []option{{Field: "anti_flapping", Label: "Anti-flapping", On: true}},
+		Providers: []provider{{Name: "claude", Accounts: []account{{Account: "claude-work", Enabled: true,
+			FiveLimit: limitControl{"limit_claude_work_five_hour", "limit_claude_work_five_hour_pct", true, 15},
+			WeekLimit: limitControl{"limit_claude_work_weekly", "limit_claude_work_weekly_pct", false, 27}}}}}})
+	out := string(render(loadStatus(path, now)))
+	start := strings.Index(out, "<script>") + len("<script>")
+	end := strings.Index(out, "</script>")
+	if start < len("<script>") || end < start || out[start:end] != pageScript {
+		t.Fatalf("rendered script differs from pageScript, so the CSP hash would not match; page starts with %q", out[:min(len(out), 500)])
+	}
+	for _, want := range []string{`data-switch="limit_claude_work_five_hour"`, `data-pct="limit_claude_work_five_hour_pct"`,
+		`value="15"`, " checked", `data-field="anti_flapping"`, `aria-pressed="true"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	if !strings.Contains(out, "[hidden]{display:none!important}") {
+		t.Fatal("hidden key form and messages would still show")
+	}
+	if !strings.Contains(pageCSP, "script-src 'sha256-") || strings.Contains(pageCSP, "unsafe-eval") {
+		t.Fatal("unexpected CSP")
+	}
+}
+
+func TestStaleAndMissing(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	path := writeStatus(t, status{At: now.Add(-20 * time.Minute).Format(time.RFC3339Nano)})
+	if !loadStatus(path, now).Stale {
+		t.Fatal("old status not stale")
+	}
+	v := loadStatus(filepath.Join(t.TempDir(), "missing.json"), now)
+	if v.Problem == "" || !strings.Contains(string(render(v)), "No status yet") {
+		t.Fatal("missing file not reported")
+	}
+}
+
+func TestRegisterDeclaresFieldsAndPage(t *testing.T) {
+	raw, ok := handleMethod("plugin.register")
+	if !ok {
+		t.Fatal("register failed")
+	}
+	var env struct {
+		OK     bool
+		Result struct {
+			Metadata struct {
+				Name, Version, Author, GitHubRepository string
+				ConfigFields                            []configField
+			}
+			Capabilities map[string]bool
+		}
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || !env.OK || !env.Result.Capabilities["management_api"] {
+		t.Fatalf("bad register envelope: %s", raw)
+	}
+	// The host rejects a plugin when any of these is empty.
+	m := env.Result.Metadata
+	if m.Name == "" || m.Version == "" || m.Author == "" || m.GitHubRepository == "" {
+		t.Fatalf("required metadata missing: %+v", m)
+	}
+	if len(env.Result.Metadata.ConfigFields) < len(configFields) {
+		t.Fatal("config fields missing")
+	}
+	if _, ok := handleMethod("scheduler.pick"); ok {
+		t.Fatal("plugin must not handle scheduling")
+	}
+}
+
+func TestLimitFieldsFollowTheController(t *testing.T) {
+	path := writeStatus(t, status{LimitFields: []limitField{{"claude-work", "limit_claude_work", "limit_claude_work_pct"}}})
+	got := fields(path)
+	if len(got) != len(configFields)+2 || got[0].Name != "controller" ||
+		got[1].Name != "limit_claude_work" || got[1].Type != "boolean" ||
+		got[2].Name != "limit_claude_work_pct" || got[2].Type != "integer" {
+		t.Fatalf("unexpected fields: %+v", got)
+	}
+	if len(fields(filepath.Join(t.TempDir(), "missing.json"))) != len(configFields) {
+		t.Fatal("missing status file should leave the rule fields only")
+	}
+}
+
+func TestStoppedAccountShowsLimit(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	five, limit := 9.0, 15.0
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano), Providers: []provider{{Name: "claude",
+		Summary: "every account is at its limit or off: requests stop until a window resets",
+		Accounts: []account{{Account: "claude-work", Class: "stopped", Stopped: true, Limit: "15%",
+			LimitPct: &limit, FivePct: &five}}}}})
+	out := string(render(loadStatus(path, now)))
+	for _, want := range []string{"Paused at limit", "15%",
+		`class="mark" style="left:15%"`, "requests stop until a window resets"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+}
+
+func TestPaceGapStripes(t *testing.T) {
+	at := func(v float64) paceView { return paceView{TimeLeft: &v} }
+	if g := gap(33, at(12.2)); g == nil || g.Over || g.From != 12 || g.Size != 21 {
+		t.Fatalf("under pace: %+v", g)
+	}
+	if g := gap(6, at(71.5)); g == nil || !g.Over || g.From != 6 || g.Size != 66 {
+		t.Fatalf("over pace: %+v", g)
+	}
+	if gap(40, at(40.2)) != nil || gap(80, at(81)) != nil || gap(-1, at(50)) != nil || gap(50, paceView{}) != nil {
+		t.Fatal("stripes shown on pace, without data or without a pace point")
+	}
+}
+
+func TestReserveIsTheFillBelowTheLimit(t *testing.T) {
+	for _, c := range []struct{ w, limit, want int }{{54, 10, 10}, {8, 10, 8}, {-1, 10, 0}, {100, 0, 0}} {
+		if got := reserve(c.w, c.limit); got != c.want {
+			t.Errorf("reserve(%d, %d) = %d, want %d", c.w, c.limit, got, c.want)
+		}
+	}
+}

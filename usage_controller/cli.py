@@ -1,0 +1,457 @@
+"""cliproxy-usage: status, run and policy switches for usage-aware routing."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime, timezone
+
+from . import controller
+from . import localtime
+from . import policy as policy_mod
+from . import naming, status_page
+from .mgmt import Management, ManagementError
+
+LOCAL = localtime.LOCAL
+# Commands that talk to the proxy; the switches live in its config
+# (Plugins page → usage-routing), so enable/disable/set need it too.
+NEEDS_KEY = {"status", "run", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename"}
+
+
+def _when(iso: str | None, now: datetime) -> str:
+    if not iso:
+        return "-"
+    at = datetime.fromisoformat(iso)
+    delta = (at - now).total_seconds()
+    span = "passed" if delta <= 0 else (f"{delta / 3600:.1f}h" if delta >= 3600 else f"{delta / 60:.0f}m")
+    return f"{at.astimezone(LOCAL):%a %H:%M} ({span})"
+
+
+def _pct(value) -> str:
+    return "-" if value is None else f"{value:.0f}%"
+
+
+def options_summary(policy: dict) -> list[str]:
+    rules = policy["rules"]
+    on = lambda flag: "on" if flag else "off"
+    head, flap = rules["five_hour_headroom"], rules["anti_flapping"]
+    limits = ", ".join(f"{alias} {status_page.limit_text(policy, alias) or 'off'}"
+                       for alias in policy["limits"])
+    return [
+        f"controller            {on(policy['enabled'])}",
+        f"expiring-weekly-first {on(rules['expiring_weekly_first']['enabled'])}",
+        f"five-hour-headroom    {on(head['enabled'])}  (avoid accounts with < {head['min_remaining_pct']}% of 5h left"
+        f" unless it resets within {head['reset_grace_minutes']}m)",
+        f"anti-flapping         {on(flap['enabled'])}  (switch only on a {flap['margin_pct']}% score margin,"
+        f" at most every {flap['min_interval_minutes']}m)",
+        f"reset-overrides       {on(rules['reset_overrides']['enabled'])}  ({len(policy['overrides'])} entries)",
+        f"account limits        {limits}  (disable below this % left in 5h or week)",
+    ]
+
+
+def print_report(report: dict, policy: dict, source: str = "dashboard") -> None:
+    now = datetime.fromisoformat(report["at"])
+    label = "dry run" if report.get("dry_run") else "cached" if report.get("cached") else "live"
+    print(f"CLIProxyAPI usage routing — {now.astimezone(LOCAL):%Y-%m-%d %H:%M %Z} ({label})")
+    print(f"Options (from the {source}):")
+    for line in options_summary(policy):
+        print("  " + line)
+    names = {row["name"]: row["account"] for row in report["accounts"]}
+    for provider, decision in report["decisions"].items():
+        preferred = names.get(decision["preferred"], decision["preferred"]) or "-"
+        print(f"\n{provider}: {decision['action']} — preferred {preferred}"
+              f" ({decision['reason']}{', switched' if decision['switched'] else ''})")
+        header = f"  {'account':<14}{'on':<4}{'prio':>5}{'new':>5}  {'class':<10}{'5h used':>7}  {'5h reset':<20}" \
+                 f"{'wk used':>7}  {'week reset':<20}{'score':>7}  src"
+        print(header)
+        for row in (r for r in report["accounts"] if r["provider"] == provider):
+            mark = "*" if row["preferred"] else " "
+            new = "-" if row["new_priority"] is None else str(row["new_priority"])
+            score = "-" if row["score"] is None else f"{row['score']:.2f}"
+            print(f" {mark}{row['account']:<14}{'yes' if row['enabled'] else 'no':<4}{row['priority']:>5}{new:>5}  "
+                  f"{row['class'] or '-':<10}{_pct(row['five_used']):>7}  {_when(row['five_reset'], now):<20}"
+                  f"{_pct(row['week_used']):>7}  {_when(row['week_reset'], now):<20}{score:>7}  {row['source'] or '-'}")
+            for reason in row["reasons"]:
+                print(f"      {reason}")
+            if row["note"]:
+                print(f"      note: {row['note']}")
+    for item in report.get("limits", []):
+        print(f"\nLimit: {item['account']} {item['action']} ({item['reason']})")
+    if report.get("writes"):
+        print("\nPriority writes: " + ", ".join(f"{k}={v}" for k, v in report["writes"].items()))
+    for error in report.get("errors", []):
+        print(f"error: {error}")
+
+
+def cmd_status(args, policy, source):
+    if args.cached:
+        report = controller.load_state().get("last_run")
+        if not report:
+            sys.exit("no cached run yet")
+        report = dict(report, cached=True)
+    else:
+        report = controller.cycle(policy, dry_run=True)
+        report["dry_run"] = False
+    if args.json:
+        print(json.dumps({"options": policy["rules"], "enabled": policy["enabled"],
+                          "settings_source": source, **report}, indent=2))
+    else:
+        print_report(report, policy, source)
+
+
+def name_new_accounts(api: Management | None = None) -> list[str]:
+    """Give newly signed-in accounts a short name (see naming.py); never blocks a run."""
+    try:
+        api = api or Management()
+        file_policy = policy_mod.load()
+        added = []
+        for f in api.auth_files():
+            provider = f.get("provider") or f.get("type")
+            if provider in file_policy["providers"] and not f.get("runtime_only") \
+                    and not policy_mod.alias_of(file_policy, f["name"]):
+                added.append(naming.add(file_policy, f["name"], provider, f.get("email")))
+        if not added:
+            return []
+        policy_mod.save(file_policy)
+        fields = {}
+        for alias in added:
+            limit = file_policy["limits"][alias]
+            for window in (None, *policy_mod.WINDOWS):
+                cfg = limit if window is None else limit[window]
+                switch, pct = policy_mod.limit_fields(alias, window)
+                fields.update({switch: cfg["enabled"], pct: cfg["min_remaining_pct"]})
+        api.patch_plugin_config(policy_mod.PLUGIN_ID, fields)
+        print(f"named new account(s): {', '.join(added)}")
+        return added
+    except (ManagementError, ValueError, OSError) as exc:
+        print(f"warning: could not name new accounts: {exc}", file=sys.stderr)
+        return []
+
+
+def rename_everywhere(api: Management, old: str, new: str, values: dict | None = None) -> None:
+    """Rename in the policy file and move the account's dashboard fields."""
+    file_policy = policy_mod.load()
+    naming.rename(file_policy, old, new)
+    if values is None:
+        values = api.plugin_config(policy_mod.PLUGIN_ID) or {}
+    moved = naming.renamed_dashboard_values(values, old, new)
+    if moved:
+        api.patch_plugin_config(policy_mod.PLUGIN_ID, moved)
+    policy_mod.save(file_policy)
+
+
+def apply_rename_request(api: Management | None = None) -> str | None:
+    """Carry out a rename saved on the Usage routing page (`rename_account`: "old>new").
+
+    The request is cleared whether or not it applied; the page checks for the
+    new card name. Never blocks a run."""
+    try:
+        api = api or Management()
+        values = api.plugin_config(policy_mod.PLUGIN_ID) or {}
+        raw = values.get("rename_account")
+        if not raw or not isinstance(raw, str):
+            return None
+        api.patch_plugin_config(policy_mod.PLUGIN_ID, {"rename_account": ""})
+        old, _, new = raw.partition(">")
+        rename_everywhere(api, old.strip(), new.strip(), values)
+        print(f"renamed {old.strip()} to {new.strip()}")
+        return new.strip()
+    except (ManagementError, ValueError, OSError) as exc:
+        print(f"warning: rename request not applied: {exc}", file=sys.stderr)
+        return None
+
+
+def cmd_rename(args, policy):
+    """Rename an account everywhere: policy file, dashboard fields, order."""
+    rename_everywhere(Management(), args.old, args.new)
+    print(f"{args.old} is now {args.new}. Home Assistant gets new entities for it after the next run; "
+          "a proxy restart shows its limit fields on the Plugins page.")
+
+
+def run_cycle(args, policy, source):
+    """Poll outside the commit lock so settings saves never wait on providers."""
+    if args.dry_run:
+        return controller.cycle(policy, dry_run=True), policy, source
+    unit = controller.deferring_unit()
+    if unit:
+        print(f"deferred: {unit} is active")
+        return None, policy, source
+    settings_only = args.settings_only
+
+    def commit(observations=None, poll_state=None):
+        with controller.run_lock(wait=True) as locked:
+            if controller.deferring_unit():
+                return None, policy, source
+            apply_rename_request()
+            name_new_accounts()
+            latest, latest_source = load_policy("run")
+            report = controller.cycle(latest, dry_run=False, cached_only=observations is None,
+                                      observations=observations, poll_state=poll_state)
+            status_page.write(status_page.build(report, latest, latest_source))
+            return report, latest, latest_source
+
+    if settings_only:
+        result = commit()
+        # A changed interval or explicit Update usage now request is considered
+        # by the separate poller; this never delays the settings acknowledgement.
+        import subprocess
+        subprocess.run(["systemctl", "--user", "start", "--no-block", "cliproxy-usage.service"],
+                       check=False, capture_output=True)
+        return result
+    with controller.run_lock(name="poll-lock") as locked:
+        if not locked:
+            print("another usage poll is active; skipped")
+            return None, policy, source
+        now = controller.now_utc()
+        state = controller.load_state()
+        if args.scheduled and not controller.poll_due(policy, state, now):
+            return commit()
+        api = Management(timeout=policy["fetch"]["timeout_seconds"])
+        manual = policy["usage_refresh_request"] != state.get("usage_refresh_request", 0)
+        accounts, notes = controller.collect(api, policy, state, now, record=True, manual=manual)
+        observations = {a.name: (a.usage, notes.get(a.name)) for a in accounts}
+        state["usage_checked_at"] = now.isoformat()
+        state["usage_refresh_request"] = policy["usage_refresh_request"]
+        return commit(observations, state)
+
+
+def cmd_run(args, policy, source):
+    try:
+        report, policy, source = run_cycle(args, policy, source)
+    except ManagementError as exc:
+        print(f"skipped: management API unavailable ({exc})")
+        return
+    if report is None:
+        return
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif args.quiet:
+        # Aliases only: auth file names carry e-mail addresses.
+        alias = lambda name: policy_mod.alias_of(policy, name) or name
+        for line in report.get("usage_changes", []):
+            print(f"usage: {line}")
+        for provider, d in report["decisions"].items():
+            print(f"{provider}: {d['action']} preferred={d['preferred'] and alias(d['preferred'])} ({d['reason']})"
+                  f"{' switched' if d['switched'] else ''}")
+        for item in report.get("limits", []):
+            print(f"limit: {item['account']} {item['action']} ({item['reason']})")
+        if report["writes"]:
+            print("writes: " + ", ".join(f"{alias(k)}={v}" for k, v in report["writes"].items()))
+        for error in report["errors"]:
+            print(f"error: {error}")
+    else:
+        print_report(report, policy, source)
+    if report["errors"]:
+        sys.exit(1)
+
+
+def _to_dashboard(field: str | None, value) -> None:
+    """Write a switch or number to the dashboard config, the source of truth."""
+    if field:
+        Management().patch_plugin_config(policy_mod.PLUGIN_ID, {field: value})
+
+
+def cmd_switch(args, policy, value: bool):
+    policy_mod.set_switch(policy, args.option, value)
+    _to_dashboard(policy_mod.dashboard_field(args.option), value)
+    policy_mod.save(policy)  # fallback copy if the dashboard config is ever lost
+    print(f"{args.option}: {'on' if value else 'off'} (saved; applies immediately from the latest known usage)")
+
+
+def cmd_set(args, policy):
+    parts = args.key.split(".")
+    if len(parts) == 3 and parts[0] == "limits" and parts[2] in ("enabled", "min_remaining_pct"):
+        raw = json.loads(args.value)
+        field = policy_mod.limit_fields(parts[1])[0 if parts[2] == "enabled" else 1]
+        value = policy_mod._coerce(field, raw)
+        if value is None:
+            raise ValueError(f"invalid value for {args.key}")
+        word = ("on" if value else "off") if parts[2] == "enabled" else str(value)
+        return cmd_limit(argparse.Namespace(account=parts[1], setting=[word], window=None), policy)
+    policy_mod.set_value(policy, args.key, args.value)
+    policy_mod.validate(policy)
+    option, _, setting = args.key.partition(".")
+    field = policy_mod.dashboard_field(option, setting, policy) if setting else None
+    if field:
+        value = policy_mod._coerce(field, policy_mod.dashboard_values(policy)[field])
+        if value is None:
+            raise ValueError(f"invalid value for {args.key}")
+        _to_dashboard(field, value)
+    policy_mod.save(policy)
+    print(f"{args.key} = {args.value}")
+
+
+def cmd_limit(args, policy):
+    """limit ACCOUNT on [PCT] | off | PCT"""
+    limits = policy["limits"]
+    if args.account not in limits:
+        raise ValueError(f"unknown account {args.account}; choose from {', '.join(limits)}")
+    limit = limits[args.account]
+    changes = {}
+    for word in args.setting:
+        if word in ("on", "off"):
+            changes["enabled"] = word == "on"
+        elif word.isdigit() and 0 <= int(word) <= 100:
+            changes["min_remaining_pct"] = int(word)
+        else:
+            raise ValueError("usage: limit ACCOUNT [--window five_hour|weekly] on [PCT] | off | PCT")
+    if not changes:
+        raise ValueError("usage: limit ACCOUNT on [PCT] | off | PCT")
+    window = getattr(args, "window", None)
+    if window not in policy_mod.WINDOWS:
+        window = None
+    values = {}
+    # No --window preserves the old command's meaning: edit both windows.
+    if window is None:
+        limit.update(changes)
+        switch, pct = policy_mod.limit_fields(args.account)
+        values.update({(switch if k == "enabled" else pct): v for k, v in changes.items()})
+    for w in ([window] if window else policy_mod.WINDOWS):
+        cfg = policy_mod.window_settings(limit, w)
+        cfg.update(changes)
+        if window or w in limit:
+            limit[w] = cfg
+        switch, pct = policy_mod.limit_fields(args.account, w)
+        values.update({(switch if k == "enabled" else pct): v for k, v in changes.items()})
+    Management().patch_plugin_config(policy_mod.PLUGIN_ID, values)
+    policy_mod.save(policy)
+    print(f"{args.account} limit: {status_page.limit_text(policy, args.account) or 'off'} (applies after settings save)")
+
+
+def cmd_dashboard_init(args, policy):
+    """Add missing switches to the dashboard config from the policy file; existing values stay."""
+    api = Management()
+    current = api.plugin_config(policy_mod.PLUGIN_ID) or {}
+    file_policy = policy_mod.load()
+    policy_mod.apply_dashboard(file_policy, current)
+    missing = {k: v for k, v in policy_mod.dashboard_values(file_policy).items() if k not in current}
+    if "enabled" not in current:
+        missing["enabled"] = True
+    if missing:
+        api.patch_plugin_config(policy_mod.PLUGIN_ID, missing)
+    print(f"dashboard config: {len(missing)} field(s) added" if missing else "dashboard config: complete")
+
+
+def cmd_override(args, policy):
+    overrides = policy["overrides"]
+    if args.action == "add":
+        if not args.rest or len(args.rest) < 3:
+            sys.exit("usage: override add ACCOUNT five_hour|weekly TIME [NOTE...]")
+        account, window, when = args.rest[:3]
+        at = datetime.fromisoformat(when.replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=LOCAL)
+        overrides.append({"account": account, "window": window, "resets_at": at.isoformat(),
+                          "note": " ".join(args.rest[3:])})
+    elif args.action == "remove":
+        if not args.rest:
+            sys.exit("usage: override remove INDEX")
+        overrides.pop(int(args.rest[0]))
+    elif args.action == "prune":
+        now = datetime.now(timezone.utc)
+        policy["overrides"] = overrides = [o for o in overrides
+                                           if datetime.fromisoformat(o["resets_at"]) > now]
+    if args.action != "list":
+        policy_mod.save(policy)
+    state = "on" if policy["rules"]["reset_overrides"]["enabled"] else "off (enable with: enable reset-overrides)"
+    print(f"reset-overrides {state}")
+    for index, item in enumerate(overrides):
+        print(f"  [{index}] {item['account']} {item['window']} resets at {item['resets_at']} {item.get('note', '')}")
+
+
+def cmd_reset_priorities(args, policy):
+    api = Management()
+    for auth_file in api.auth_files():
+        provider = auth_file.get("provider") or auth_file.get("type")
+        if provider in policy["providers"] and int(auth_file.get("priority") or 0) != 0:
+            api.set_priority(auth_file["name"], 0)
+            print(f"{auth_file['name']}: priority 0")
+    if policy["enabled"]:
+        print("note: the controller is still on and will set priorities again; run `disable controller` first")
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="cliproxy-usage", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("status", help="usage, resets, priorities and options (fetches live; no writes)")
+    p.add_argument("--cached", action="store_true", help="show the last timer run instead of fetching")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("run", help="one control cycle (the timer runs this)")
+    p.add_argument("--dry-run", action="store_true", help="decide and print, write nothing")
+    p.add_argument("--scheduled", action="store_true", help="fetch providers only when the saved interval is due")
+    p.add_argument("--settings-only", action="store_true", help="apply saved settings immediately from cached/passive usage")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--quiet", action="store_true", help="one line per provider (journal)")
+    for name in ("enable", "disable"):
+        p = sub.add_parser(name, help=f"{name} an option: {', '.join(policy_mod.OPTIONS)}")
+        p.add_argument("option", choices=list(policy_mod.OPTIONS))
+    p = sub.add_parser("limit", help="account limit: `limit claude-work on 15`, `limit claude-work off`")
+    p.add_argument("account")
+    p.add_argument("setting", nargs="+")
+    p.add_argument("--window", choices=policy_mod.WINDOWS, help="edit just this window; omitted edits both")
+    p = sub.add_parser("set", help="change a setting, e.g. `set five-hour-headroom.min_remaining_pct 20`")
+    p.add_argument("key")
+    p.add_argument("value")
+    sub.add_parser("policy", help="print the effective policy")
+    p = sub.add_parser("override", help="reset overrides: list | add ACCOUNT WINDOW TIME [NOTE] | remove N | prune")
+    p.add_argument("action", choices=["list", "add", "remove", "prune"])
+    p.add_argument("rest", nargs="*")
+    sub.add_parser("reset-priorities", help="set every managed account back to priority 0 (plain round-robin)")
+    p = sub.add_parser("rename", help="rename an account everywhere, e.g. `rename codex-outlook codex-free`")
+    p.add_argument("old")
+    p.add_argument("new")
+    sub.add_parser("dashboard-init", help="add missing switches and account limits to the dashboard's plugin config")
+    p = sub.add_parser("ha-publish", help="mirror status.json to Home Assistant over MQTT (cliproxy-usage-ha.path runs this)")
+    p.add_argument("--test-event", action="store_true", help="send one test phone notification instead")
+    return parser
+
+
+def load_policy(command: str) -> tuple[dict, str]:
+    """Policy file overlaid with the dashboard switches (Plugins page → usage-routing)."""
+    policy = policy_mod.load()
+    if command not in NEEDS_KEY or command == "dashboard-init":
+        return policy, "policy file"
+    values = Management(timeout=policy["fetch"]["timeout_seconds"]).plugin_config(policy_mod.PLUGIN_ID)
+    if values is None:
+        return policy, "policy file"
+    for field in policy_mod.apply_dashboard(policy, values):
+        print(f"warning: dashboard value for {field} is invalid; using the policy file", file=sys.stderr)
+    return policy, "dashboard"
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if args.command == "ha-publish":
+        from . import home_assistant
+        sys.exit(home_assistant.main(test_event=args.test_event))
+    try:
+        try:
+            policy, source = load_policy(args.command)
+        except ManagementError as exc:
+            if args.command == "run":
+                # Proxy down or restarting: leave priorities as they are.
+                print(f"skipped: management API unavailable ({exc})")
+                return
+            raise
+        if args.command == "status":
+            cmd_status(args, policy, source)
+        elif args.command == "run":
+            cmd_run(args, policy, source)
+        elif args.command in ("enable", "disable"):
+            cmd_switch(args, policy, args.command == "enable")
+        elif args.command == "set":
+            cmd_set(args, policy)
+        elif args.command == "limit":
+            cmd_limit(args, policy)
+        elif args.command == "policy":
+            print(json.dumps(policy, indent=2))
+        elif args.command == "override":
+            cmd_override(args, policy)
+        elif args.command == "reset-priorities":
+            cmd_reset_priorities(args, policy)
+        elif args.command == "dashboard-init":
+            cmd_dashboard_init(args, policy)
+        elif args.command == "rename":
+            cmd_rename(args, policy)
+    except (ValueError, ManagementError) as exc:
+        sys.exit(f"cliproxy-usage: {exc}")

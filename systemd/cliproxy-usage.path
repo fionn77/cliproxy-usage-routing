@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the usage controller as soon as a CLIProxyAPI setting changes
+# A switch or limit saved on the dashboard (Usage routing page or Plugins page)
+# rewrites config.yaml. Watch its readable parent: the root-only file itself
+# rejects an unprivileged inotify watch. Auth and status writes are in child
+# directories, which this non-recursive watch does not observe.
+
+[Path]
+PathChanged=@CLIPROXY_DIR@
+Unit=cliproxy-usage-settings.service
+
+[Install]
+WantedBy=default.target

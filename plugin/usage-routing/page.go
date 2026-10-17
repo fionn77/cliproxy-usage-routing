@@ -1,0 +1,610 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"os"
+	"strings"
+	"time"
+)
+
+// status mirrors the display-ready file written by usage_controller/status_page.py.
+type status struct {
+	At                  string       `json:"at"`
+	Updated             string       `json:"updated"`
+	SettingsSource      string       `json:"settings_source"`
+	PendingLimitFields  string       `json:"pending_limit_fields"`
+	RefreshSeconds      int          `json:"refresh_seconds"`
+	ConfigJSON          string       `json:"config_json"`
+	UsageRefreshRequest int64        `json:"usage_refresh_request"`
+	Options             []option     `json:"options"`
+	LimitFields         []limitField `json:"limit_fields"`
+	Providers           []provider   `json:"providers"`
+	Errors              []string     `json:"errors"`
+}
+
+type option struct {
+	Field  string        `json:"field"`
+	Label  string        `json:"label"`
+	On     bool          `json:"on"`
+	Detail string        `json:"detail"`
+	Inputs []optionInput `json:"inputs"`
+	Note   string        `json:"note"`
+}
+
+// optionInput is a number field inside a rule's sentence, e.g. the 5-hour
+// headroom percentage, saved to the plugin config field of the same name.
+type optionInput struct {
+	Before string `json:"before"`
+	Field  string `json:"field"`
+	Value  int    `json:"value"`
+	Min    int    `json:"min"`
+	Max     int    `json:"max"`
+	After   string `json:"after"`
+	Default int    `json:"default"`
+}
+
+// limitField names the two Plugins-page fields for one account's limit.
+type limitField struct {
+	Account string `json:"account"`
+	Switch  string `json:"switch"`
+	Pct     string `json:"pct"`
+}
+
+type provider struct {
+	Name             string    `json:"name"`
+	Preferred        string    `json:"preferred"`
+	Summary          string    `json:"summary"`
+	Accounts         []account `json:"accounts"`
+	FirstChoiceField string    `json:"first_choice_field"`
+	FirstChoice      string    `json:"first_choice"`
+	Choices          []string  `json:"choices"`
+	ManualOrder      bool      `json:"manual_order"`
+}
+
+type account struct {
+	Account   string       `json:"account"`
+	Preferred bool         `json:"preferred"`
+	Enabled   bool         `json:"enabled"`
+	Stopped   bool         `json:"stopped"`
+	Limit     string       `json:"limit"`
+	LimitPct  *float64     `json:"limit_pct"`
+	FiveLimit limitControl `json:"five_limit"`
+	WeekLimit limitControl `json:"week_limit"`
+	Priority  string       `json:"priority"`
+	Rank      string       `json:"rank"`
+	Position  int          `json:"position"`
+	Class     string       `json:"class"`
+	FiveLeft  string       `json:"five_left"`
+	FiveReset string       `json:"five_reset"`
+	WeekLeft  string       `json:"week_left"`
+	WeekReset string       `json:"week_reset"`
+	FivePct   *float64     `json:"five_pct"`
+	WeekPct   *float64     `json:"week_pct"`
+	FiveAt    string       `json:"five_at"`
+	FiveIn    string       `json:"five_in"`
+	WeekAt    string       `json:"week_at"`
+	WeekIn    string       `json:"week_in"`
+	FivePace  paceView     `json:"five_pace"`
+	WeekPace  paceView     `json:"week_pace"`
+	Score     string       `json:"score"`
+	Reasons   []string     `json:"reasons"`
+	Note      string       `json:"note"`
+}
+
+type paceView struct {
+	State    string   `json:"state"`
+	Label    string   `json:"label"`
+	TimeLeft *float64 `json:"time_left"`
+}
+
+// Each usage window has its own saved limit and dashboard fields.
+type limitControl struct {
+	Field    string `json:"field"`
+	PctField string `json:"pct_field"`
+	On       bool   `json:"on"`
+	Value    int    `json:"value"`
+}
+
+type view struct {
+	Status  *status
+	Problem string
+	Stale   bool
+}
+
+const staleAfter = 15 * time.Minute
+
+// dict builds the argument map for the meter sub-template.
+func dict(kv ...any) map[string]any {
+	m := make(map[string]any, len(kv)/2)
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	return m
+}
+
+// paceGap is the striped stretch of a bar between the usage left and the
+// even-pace point (the share of the window's time still to run). Gaps under
+// two points are not drawn.
+type paceGap struct {
+	From, Size int
+	Over       bool
+	Title      string
+}
+
+func gap(w int, p paceView) *paceGap {
+	if w < 0 || p.TimeLeft == nil {
+		return nil
+	}
+	t := width(p.TimeLeft)
+	switch {
+	case w-t < 2 && t-w < 2:
+		return nil // a sliver of stripes reads as a glitch, not as a gap
+	case w < t:
+		return &paceGap{From: w, Size: t - w, Over: true,
+			Title: fmt.Sprintf("%d points behind even pace: %d%% left, even pace would leave %d%%", t-w, w, t)}
+	case w > t:
+		return &paceGap{From: t, Size: w - t,
+			Title: fmt.Sprintf("%d points ahead of even pace: %d%% left, even pace would leave %d%%", w-t, w, t)}
+	}
+	return nil
+}
+
+// join makes the comma-separated alias list the page saves as the manual order.
+func join(items []string) string { return strings.Join(items, ",") }
+
+// width turns a remaining percentage into a bar width; -1 means unknown.
+// reserve is the part of the fill below an account's limit: allowance it
+// cannot use, because the account is switched off at the limit.
+func reserve(w, limit int) int {
+	if w < 0 {
+		return 0
+	}
+	if w < limit {
+		return w
+	}
+	return limit
+}
+
+func width(p *float64) int {
+	if p == nil {
+		return -1
+	}
+	v := int(*p + 0.5)
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+// pageScript enables the inline editors. It saves through the proxy's own
+// Management API (PATCH plugins.configs.usage-routing), signed with the key the
+// dashboard already holds in this browser, or one typed into the page (kept in
+// sessionStorage for the tab). The page itself stays unauthenticated and
+// read-only without a key. The dashboard obfuscates its stored login with the
+// XOR scheme below; if a dashboard update changes it, the page asks for the key.
+const pageScript = `(function(){
+var themeMedia=matchMedia('(prefers-color-scheme: dark)'),themeHost=null;
+try{if(parent!==window){themeHost=parent.document.documentElement;}}catch(e){}
+function syncTheme(){var dark=themeHost?themeHost.getAttribute('data-theme')==='dark':themeMedia.matches;
+document.documentElement.dataset.theme=dark?'dark':'light';}
+syncTheme();themeMedia.addEventListener('change',syncTheme);
+if(themeHost){new MutationObserver(syncTheme).observe(themeHost,{attributes:true,attributeFilter:['data-theme']});}
+var API='/v8/management/config/plugins/configs/usage-routing',KEY='usage-routing-key';
+var msg=document.getElementById('msg'),keyForm=document.getElementById('keyform');
+var pending=null,busy=0,refreshing=false,timer=null,wired=new WeakMap(),revision=0,confirming=0,drag=null,settling=0;
+var intervalSelect=document.getElementById('refresh-interval'),refreshNote=document.getElementById('refresh-note');
+var interval=Number(intervalSelect.dataset.seconds);
+intervalSelect.value=String(interval);intervalSelect.disabled=false;
+function editing(){return !!document.querySelector('form.limit[data-dirty=true],form.setting[data-dirty=true],form.rename:not([hidden])');}
+function canRefresh(confirmed){return !document.hidden&&!editing()&&!busy&&!drag&&!settling&&keyForm.hidden&&!document.querySelector(confirmed?'input:focus':'input:focus,select:focus');}
+function nodeKey(n){return n.nodeType===1?(n.id||n.getAttribute('data-key')||''):'';}
+function sameNode(a,b){return a&&a.nodeType===b.nodeType&&a.nodeName===b.nodeName&&nodeKey(a)===nodeKey(b);}
+function patch(current,next){
+if(current.nodeType!==1){if(current.nodeValue!==next.nodeValue){current.nodeValue=next.nodeValue;}return;}
+Array.from(current.attributes).forEach(function(a){if(!(current.tagName==='DETAILS'&&a.name==='open')&&!next.hasAttribute(a.name)){current.removeAttribute(a.name);}});
+Array.from(next.attributes).forEach(function(a){if(!(current.tagName==='DETAILS'&&a.name==='open')&&current.getAttribute(a.name)!==a.value){current.setAttribute(a.name,a.value);}});
+if(current.tagName==='INPUT'){current.value=next.value;current.checked=next.checked;}
+var cursor=current.firstChild;
+Array.from(next.childNodes).forEach(function(child){var match=cursor;
+if(!sameNode(match,child)){match=nodeKey(child)?Array.from(current.childNodes).find(function(n){return sameNode(n,child);}):null;
+if(!match){match=child.cloneNode(true);}current.insertBefore(match,cursor);}
+patch(match,child);cursor=match.nextSibling;});
+while(cursor){var following=cursor.nextSibling;current.removeChild(cursor);cursor=following;}
+if(current.tagName==='SELECT'){current.value=next.value;}
+}
+function schedule(){clearTimeout(timer);timer=setTimeout(function(){refresh().finally(schedule);},1000);}
+async function refresh(expected){
+if(refreshing||(!expected&&(!canRefresh()||confirming))){return false;}refreshing=true;var startedRevision=revision;
+var abort=new AbortController(),timeout=setTimeout(function(){abort.abort();},15000);
+try{var response=await fetch(location.href,{cache:'no-store',credentials:'omit',signal:abort.signal});
+if(!response.ok){throw new Error('HTTP '+response.status);}
+var next=new DOMParser().parseFromString(await response.text(),'text/html');
+var content=next.getElementById('status-content'),updated=next.getElementById('updated');
+if(!content||!updated){throw new Error('Unexpected response');}
+var config=JSON.parse(content.dataset.config||'{}');
+if(expected&&JSON.parse(content.dataset.pendingLimits||'[]').some(function(k){return Object.prototype.hasOwnProperty.call(expected,k);})){return false;}
+if(expected&&expected.rename_account&&!content.querySelector('section[data-key="'+CSS.escape(expected.rename_account.split('>')[1])+'"]')){return false;}
+if(expected&&(!Object.keys(expected).every(function(k){return k==='rename_account'||config[k]===expected[k];})||Number(content.dataset.applyErrors)>0||
+(expected.usage_refresh_request&&Number(content.dataset.pollRequest)!==expected.usage_refresh_request))){return false;}
+if(revision!==startedRevision){return false;}if(!canRefresh(expected)){return !!expected;}
+patch(document.getElementById('status-content'),content);patch(document.getElementById('updated'),updated);wireEditors();
+interval=Number(config.usage_refresh_seconds===undefined?60:config.usage_refresh_seconds);intervalSelect.value=String(interval);refreshNote.textContent='';return true;
+}catch(e){refreshNote.textContent='Could not update. Showing the last available data.';}
+finally{clearTimeout(timeout);refreshing=false;}}
+intervalSelect.addEventListener('change',function(){var values={usage_refresh_seconds:Number(intervalSelect.value)};
+save(values,function(){interval=values.usage_refresh_seconds;});});
+document.getElementById('refresh-now').addEventListener('click',function(){save({usage_refresh_request:Date.now()});});
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&interval){refresh().finally(schedule);}});
+function say(t,bad){msg.textContent=t;msg.className='msg'+(bad?' bad':'');msg.hidden=!t;}
+function dashKey(){try{var raw=localStorage.getItem('cli-proxy-auth');if(!raw)return null;var txt=raw;
+if(raw.indexOf('enc::v1::')===0){var k=new TextEncoder().encode('cli-proxy-api-webui::secure-storage|'+location.host+'|'+navigator.userAgent);
+var b=atob(raw.slice(9)),o=new Uint8Array(b.length);for(var i=0;i<b.length;i++){o[i]=b.charCodeAt(i)^k[i%k.length];}txt=new TextDecoder().decode(o);}
+var s=JSON.parse(txt);return (s&&s.state&&s.state.managementKey)||null;}catch(e){return null;}}
+function key(){return sessionStorage.getItem(KEY)||dashKey();}
+function askKey(note){keyForm.hidden=false;say(note||'Enter the management key to save changes.',!!note);keyForm.querySelector('input').focus();}
+function save(values,done){var k=key();if(!k){pending={values:values,done:done};askKey();return;}
+busy++;var savedRevision=++revision;say('Saving...');
+fetch(API,{method:'PATCH',credentials:'omit',headers:{'Authorization':'Bearer '+k,'Content-Type':'application/json'},body:JSON.stringify(values)}).then(function(r){
+busy--;if(r.status===401||r.status===403){sessionStorage.removeItem(KEY);pending={values:values,done:done};askKey('The management key was rejected. Enter it to save.');return;}
+if(!r.ok){say('Save failed: HTTP '+r.status,true);return;}
+if(revision!==savedRevision){return;}if(done){done();}say('Saved. Applying…');confirmApplied(values,savedRevision);
+},function(e){busy--;say('Save failed: '+e.message,true);});}
+async function confirmApplied(values,savedRevision){confirming++;var until=Date.now()+15000;
+try{while(revision===savedRevision&&Date.now()<until){if(await refresh(values)){if(revision===savedRevision){say('Saved and applied.');}return;}await new Promise(function(resolve){setTimeout(resolve,150);});}
+if(revision===savedRevision){say('Saved. Waiting for the controller; check the status below.',true);}}
+finally{confirming--;}}
+keyForm.addEventListener('submit',function(e){e.preventDefault();var v=keyForm.querySelector('input').value.trim();if(!v){return;}
+sessionStorage.setItem(KEY,v);keyForm.hidden=true;keyForm.reset();if(pending){var p=pending;pending=null;save(p.values,p.done);}});
+function cardsOf(list){return Array.from(list.children).filter(function(c){return c.classList.contains('acct');});}
+function renumber(list){cardsOf(list).forEach(function(c,i){var n=c.querySelector('input.prio');if(n){n.value=String(i+1);}});}
+function saveOrder(list){renumber(list);var ok=(list.dataset.choices||'').split(',').filter(Boolean),v={};
+v[list.dataset.orderField]=cardsOf(list).map(function(c){return c.dataset.key;}).filter(function(a){return ok.indexOf(a)>=0;}).join(',');save(v);}
+function moveTo(list,card,index){var cards=cardsOf(list).filter(function(c){return c!==card;});index=Math.max(0,Math.min(cards.length,index));
+list.insertBefore(card,cards[index]||null);}
+function slide(list,change){var others=cardsOf(list).filter(function(c){return !drag||c!==drag.card;}),
+before=others.map(function(c){return c.getBoundingClientRect();});change();
+others.forEach(function(c,i){c.style.transition='none';c.style.transform='';var r=c.getBoundingClientRect(),dx=before[i].left-r.left,dy=before[i].top-r.top;
+if(!dx&&!dy){c.style.transition='';return;}c.style.transform='translate('+dx+'px,'+dy+'px)';c.offsetWidth;
+c.style.transition='transform .2s ease';c.style.transform='';});}
+function slotAt(d){var s=d.slot,c=d.card;s.style.left=c.offsetLeft+'px';s.style.top=c.offsetTop+'px';s.style.width=c.offsetWidth+'px';s.style.height=c.offsetHeight+'px';}
+function place(){var d=drag;d.card.style.transform='translate('+(d.px-d.x-(d.card.offsetLeft-d.left))+'px,'+(d.py-d.y-(d.card.offsetTop-d.top))+'px)';}
+function dragMove(e){var d=drag;d.px=e.clientX;d.py=e.clientY;
+if(!d.lifted){if(Math.abs(d.px-d.x)+Math.abs(d.py-d.y)<5){return;}d.lifted=true;d.card.classList.add('lifted');document.body.classList.add('sorting');
+d.slot=document.createElement('div');d.slot.className='slot';d.list.appendChild(d.slot);slotAt(d);}
+var box=d.list.getBoundingClientRect(),x=d.px-box.left+d.list.scrollLeft,y=d.py-box.top+d.list.scrollTop;
+var t=cardsOf(d.list).find(function(c){return c!==d.card&&x>=c.offsetLeft&&x<c.offsetLeft+c.offsetWidth&&y>=c.offsetTop&&y<c.offsetTop+c.offsetHeight;});
+if(t){var cards=cardsOf(d.list),after=cards.indexOf(t)>cards.indexOf(d.card);
+slide(d.list,function(){d.list.insertBefore(d.card,after?t.nextElementSibling:t);});renumber(d.list);slotAt(d);}
+place();}
+function dragEnd(cancel){var d=drag;try{d.list.releasePointerCapture(d.id);}catch(x){}document.body.classList.remove('sorting');
+if(cancel&&cardsOf(d.list).indexOf(d.card)!==d.start){slide(d.list,function(){moveTo(d.list,d.card,d.start);});renumber(d.list);if(d.lifted){place();}}
+drag=null;
+var moved=!cancel&&cardsOf(d.list).indexOf(d.card)!==d.start;
+if(!d.lifted){if(moved){saveOrder(d.list);}return;}
+settling++;d.card.classList.add('landing');d.card.style.transition='transform .22s cubic-bezier(.2,.8,.3,1),box-shadow .22s';d.card.style.transform='';
+var done=false;function end(e){if(e.target===d.card&&e.propertyName==='transform'){landed();}}
+function landed(){if(done){return;}done=true;d.card.removeEventListener('transitionend',end);d.card.classList.remove('lifted','landing');d.card.style.transition='';
+if(d.slot){d.slot.remove();}settling--;if(moved){saveOrder(d.list);}}
+d.card.addEventListener('transitionend',end);setTimeout(landed,300);}
+var tip=document.createElement('div');tip.className='bartip';tip.hidden=true;tip.setAttribute('role','tooltip');document.body.appendChild(tip);
+function barText(t,x){var w=Number(t.dataset.w),te=t.dataset.t===undefined?null:Number(t.dataset.t),win=t.dataset.label==='Weekly'?'the week':'the 5-hour window';
+if(!(w>=0)){return '';}var slider=t.querySelector('input.limit-slider:not([hidden])'),lim=slider?Number(slider.value):(t.dataset.limit===undefined?null:Number(t.dataset.limit));
+if(lim!==null&&Math.abs(x-lim)<=2){return '<b>Limit</b>: this account is switched off below '+lim+'% left and back on after '+win.replace('the ','its ')+' resets.';}
+var gap=te!==null&&Math.abs(w-te)>=2;
+if(gap&&w<te&&x>=w&&x<te){return '<b>Behind pace</b>: '+(te-w)+' points more used than an even pace. At even pace '+te+'% of '+win+' would still be left.';}
+if(gap&&te<w&&x>=te&&x<w){return '<b>Ahead of pace</b>: '+(w-te)+' points in hand. At even pace only '+te+'% of '+win+' would be left.';}
+if(lim!==null&&x<lim&&x<w){return '<b>Reserve</b>: below your '+lim+'% limit this account is switched off, so this part of '+win+' cannot be used.';}
+if(x<w){return '<b>'+w+'% left</b> of '+win+(lim?', '+Math.max(0,w-lim)+'% of it usable before the limit.':'.');}
+return '<b>'+(100-w)+'% used</b> of '+win+'.';}
+function showTip(e){var t=e.target.closest&&e.target.closest('.track');if(!t||drag){tip.hidden=true;return;}
+var r=t.getBoundingClientRect(),x=Math.max(0,Math.min(100,(e.clientX-r.left)/r.width*100)),html=barText(t,x);if(!html){tip.hidden=true;return;}
+tip.innerHTML=html;tip.hidden=false;var half=tip.offsetWidth/2;tip.style.left=Math.max(half+4,Math.min(innerWidth-half-4,e.clientX))+'px';tip.style.top=r.top+'px';}
+var tipTimer=null;
+document.addEventListener('pointermove',function(e){if(e.pointerType!=='touch'){showTip(e);}});
+document.addEventListener('pointerdown',function(e){if(e.pointerType==='touch'){showTip(e);clearTimeout(tipTimer);tipTimer=setTimeout(function(){tip.hidden=true;},2500);}});
+document.addEventListener('scroll',function(){tip.hidden=true;},true);
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&drag){dragEnd(true);}});
+document.addEventListener('pointermove',function(e){if(drag&&e.pointerId===drag.id){dragMove(e);}});
+document.addEventListener('pointerup',function(e){if(drag&&e.pointerId===drag.id){dragEnd(false);}});
+document.addEventListener('pointercancel',function(e){if(drag&&e.pointerId===drag.id){dragEnd(true);}});
+function wireOrder(list){
+cardsOf(list).forEach(function(card){var g=card.querySelector('.grip');if(!g){return;}g.hidden=false;
+var handle=card.querySelector('.name');handle.classList.add('handle');if(wired.has(card)){return;}wired.set(card,true);
+handle.addEventListener('pointerdown',function(e){if(drag||!e.isPrimary||e.button!==0){return;}e.preventDefault();
+drag={list:list,card:card,id:e.pointerId,x:e.clientX,y:e.clientY,start:cardsOf(list).indexOf(card),
+left:card.offsetLeft,top:card.offsetTop,lifted:false};g.focus({preventScroll:true});try{list.setPointerCapture(e.pointerId);}catch(x){}});
+g.addEventListener('keydown',function(e){var step={ArrowUp:-1,ArrowLeft:-1,ArrowDown:1,ArrowRight:1}[e.key];if(!step){return;}e.preventDefault();
+var from=cardsOf(list).indexOf(card);moveTo(list,card,from+step);if(cardsOf(list).indexOf(card)!==from){saveOrder(list);g.focus();}});});
+
+list.querySelectorAll('input.prio').forEach(function(n){n.disabled=false;if(wired.has(n)){return;}wired.set(n,true);
+n.addEventListener('change',function(){var card=n.closest('.acct'),to=Math.round(Number(n.value));
+if(!Number.isFinite(to)){renumber(list);return;}var from=cardsOf(list).indexOf(card);moveTo(list,card,to-1);
+if(cardsOf(list).indexOf(card)!==from){saveOrder(list);}else{renumber(list);}});});}
+var NAME=/^[a-z0-9][a-z0-9-]{0,39}$/;
+function wireRename(card){var btn=card.querySelector('.rename-btn'),f=card.querySelector('form.rename');if(!btn||!f){return;}
+btn.hidden=false;if(wired.has(f)){return;}wired.set(f,true);
+var input=f.querySelector('input'),name=card.querySelector('.name'),why=document.createElement('span');why.className='why';
+function close(){f.hidden=true;name.hidden=false;btn.hidden=false;why.remove();input.value=f.dataset.old;input.removeAttribute('aria-invalid');}
+function problem(){var v=input.value.trim(),taken=Array.from(document.querySelectorAll('section.acct')).map(function(c){return c.dataset.key;});
+if(!NAME.test(v)){return 'Use lowercase letters, digits and dashes.';}if(v!==f.dataset.old&&taken.indexOf(v)>=0){return 'That name is already used.';}return '';}
+btn.addEventListener('click',function(){name.hidden=true;btn.hidden=true;f.hidden=false;input.focus();input.select();});
+f.querySelector('.cancel').addEventListener('click',close);
+input.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefault();close();}});
+input.addEventListener('input',function(){var p=problem();input.setAttribute('aria-invalid',String(!!p));if(p){why.textContent=p;f.appendChild(why);}else{why.remove();}});
+f.addEventListener('submit',function(e){e.preventDefault();var v=input.value.trim(),p=problem();if(p){why.textContent=p;f.appendChild(why);return;}
+if(v===f.dataset.old){close();return;}f.hidden=true;name.hidden=false;save({rename_account:f.dataset.old+'>'+v});});}
+function wireEditors(){
+document.querySelectorAll('section.acct').forEach(wireRename);
+document.querySelectorAll('.accts[data-order-field]').forEach(wireOrder);
+document.querySelectorAll('button.order-reset').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
+b.addEventListener('click',function(){var v={};v[b.dataset.orderField]='';save(v);});});
+document.querySelectorAll('button[data-field]').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);b.addEventListener('click',function(){
+var on=b.getAttribute('aria-pressed')!=='true',v={};v[b.dataset.field]=on;
+save(v,function(){b.setAttribute('aria-pressed',String(on));b.textContent=on?'On':'Off';b.closest('.rule').className='rule '+(on?'on':'off');});});});
+document.querySelectorAll('form.setting').forEach(function(f){var nums=Array.from(f.querySelectorAll('input[type=number]')),btn=f.querySelector('button[type=submit]'),reset=f.querySelector('button.reset');
+nums.forEach(function(n){n.disabled=false;});btn.disabled=false;reset.disabled=false;if(wired.has(f)){wired.get(f)();return;}
+function valid(n){var v=Number(n.value);return n.value!==''&&Number.isInteger(v)&&v>=Number(n.min)&&v<=Number(n.max);}
+function sync(){var dirty=nums.some(function(n){return n.value!==n.dataset.saved;});f.dataset.dirty=String(dirty);btn.hidden=!dirty;
+btn.disabled=!nums.every(valid);nums.forEach(function(n){n.setAttribute('aria-invalid',String(!valid(n)));});
+reset.hidden=nums.every(function(n){return n.value===n.dataset.default&&n.dataset.saved===n.dataset.default;});
+reset.title='Defaults: '+nums.map(function(n){return n.dataset.default+' '+n.parentNode.textContent.trim();}).join(', ');}
+function submit(){if(!nums.every(valid)){return;}var v={};nums.forEach(function(n){v[n.dataset.field]=Number(n.value);});
+save(v,function(){nums.forEach(function(n){n.dataset.saved=n.value;});sync();});}
+wired.set(f,sync);nums.forEach(function(n){n.addEventListener('input',sync);});sync();
+f.addEventListener('submit',function(e){e.preventDefault();submit();});
+reset.addEventListener('click',function(){nums.forEach(function(n){n.value=n.dataset.default;});sync();submit();});});
+document.querySelectorAll('form.limit').forEach(function(f){var meter=f.closest('.meter'),cb=f.querySelector('input[type=checkbox]'),num=f.querySelector('input[type=number]'),btn=f.querySelector('button');
+var ranges=meter.querySelectorAll('input[type=range]'),marks=meter.querySelectorAll('.mark'),reserve=meter.querySelector('.reserve');
+cb.disabled=false;num.disabled=false;btn.disabled=false;
+if(wired.has(f)){wired.get(f)();return;}
+function sync(){var n=Number(num.value),valid=num.value!==''&&Number.isInteger(n)&&n>=0&&n<=100;
+var dirty=String(cb.checked)!==f.dataset.savedOn||num.value!==f.dataset.savedValue;f.dataset.dirty=String(dirty);btn.hidden=!dirty;
+ranges.forEach(function(r){r.hidden=!cb.checked;r.disabled=!cb.checked;r.setAttribute('aria-valuetext',n+'% left, window limit');if(valid){r.value=n;}});
+marks.forEach(function(m){m.hidden=!cb.checked;if(valid){m.style.left=n+'%';}});
+if(reserve){reserve.hidden=!cb.checked;if(valid){reserve.style.width=Math.max(0,Math.min(Number(meter.querySelector('.track').dataset.w),n))+'%';}}
+f.querySelector('.limit-state').textContent=cb.checked?'Stop below':'Off · stop below';}
+cb.addEventListener('change',sync);num.addEventListener('input',sync);
+ranges.forEach(function(r){r.addEventListener('input',function(){num.value=r.value;sync();});});
+f.addEventListener('submit',function(e){e.preventDefault();var n=Number(num.value);
+if(num.value===''||!Number.isInteger(n)||n<0||n>100){say('A limit is a whole number from 0 to 100.',true);return;}
+var on=cb.checked,v={};v[f.dataset.switch]=on;v[f.dataset.pct]=n;
+save(v,function(){f.dataset.savedOn=String(on);f.dataset.savedValue=String(n);sync();});});wired.set(f,sync);sync();});
+}
+wireEditors();schedule();
+})();`
+
+// pageCSP allows exactly pageScript, same-origin fetches and inline styles.
+var pageCSP = func() string {
+	sum := sha256.Sum256([]byte(pageScript))
+	return "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-" +
+		base64.StdEncoding.EncodeToString(sum[:]) + "'; connect-src 'self'; form-action 'none'; base-uri 'none'"
+}()
+
+var page = template.Must(template.New("page").Funcs(template.FuncMap{
+	"width": width, "dict": dict, "join": join, "gap": gap, "reserve": reserve,
+}).Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Usage routing</title>
+<style>
+:root{color-scheme:light;
+ --ink:#0b0b0b;--ink2:#52514e;--muted:#6f6d68;--line:rgba(11,11,11,.10);--card:#fcfcfb;--track:#e1e0d9;
+ --control:#fff;--control-border:#c8c7c2;
+ --fill:#2a78d6;--accent:#2a78d6;--accent-wash:rgba(42,120,214,.08);
+ --good:#0ca30c;--warning:#fab219;--serious:#ec835a;--critical:#d03b3b;--neutral:#898781;
+ --ahead:#1d7a3a;--behind:#cf3a3a}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;
+ --ink:#f0efec;--ink2:#c3c2b7;--muted:#aaa89f;--line:rgba(255,255,255,.10);--card:rgba(255,255,255,.03);--track:#2c2c2a;
+ --control:#242421;--control-border:#55554e;
+ --fill:#3987e5;--accent:#3987e5;--accent-wash:rgba(57,135,229,.10);--ahead:#23843f;--behind:#d94343}}
+:root[data-theme=dark]{color-scheme:dark;
+ --ink:#f0efec;--ink2:#c3c2b7;--muted:#aaa89f;--line:rgba(255,255,255,.10);--card:rgba(255,255,255,.03);--track:#2c2c2a;
+ --control:#242421;--control-border:#55554e;
+ --fill:#3987e5;--accent:#3987e5;--accent-wash:rgba(57,135,229,.10);--ahead:#23843f;--behind:#d94343}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);margin:0;padding:20px 24px 32px;background:transparent}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin-bottom:18px}
+h1{font-size:20px;font-weight:650;margin:0}
+.sub{color:var(--muted);font-size:13px}
+.warn{color:var(--ink);border:1px solid var(--line);border-left:3px solid var(--critical);background:var(--card);border-radius:8px;padding:8px 12px;margin:0 0 12px}
+h2{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:26px 0 10px}
+.rules{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+.rule{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 12px}
+.rule .top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600}
+.state{font-size:12px;font-weight:600;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--ink2);white-space:nowrap}
+.rule.on .state{color:var(--ink);background:var(--accent-wash);border-color:var(--accent)}
+.rule.off{opacity:.62}
+.rule p{margin:4px 0 0;color:var(--muted);font-size:12.5px}
+form.setting{display:flex;flex-wrap:wrap;align-items:center;gap:6px 4px;margin:6px 0 0;color:var(--muted);font-size:12.5px}
+form.setting .num{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+form.setting input{width:52px;font:inherit;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:2px 6px}
+form.setting input[aria-invalid=true]{border-color:var(--critical)}
+form.setting button{font:inherit;font-size:12px;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:3px 10px;cursor:pointer;margin:0}
+form.setting :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+form.setting .actions{display:flex;align-items:center;gap:8px;flex-basis:100%;margin-top:4px}
+form.setting .actions:not(:has(button:not([hidden]))){display:none}
+form.setting button.reset{display:inline-flex;align-items:center;gap:5px;margin:0;color:var(--ink2)}
+form.setting button.reset svg{width:12px;height:12px}
+form.setting button:hover{border-color:var(--accent)}
+.rule form.setting+p{margin-top:6px;font-size:12px}
+.prov{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:26px 0 10px}
+.prov h2{margin:0;font-size:16px;letter-spacing:0;text-transform:capitalize;color:var(--ink)}
+.prov .sub b{color:var(--ink);font-weight:600}
+[data-key="provider-claude"]{--fill:#d97757}
+.accts{position:relative;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:12px}
+.acct{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:14px 16px}
+.acct.pref{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-wash)}
+.acct.disabled{opacity:.6}
+.head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.name{font-weight:650;font-size:15px}
+.head .rank{margin-left:auto}
+.rename-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-2px 0 -2px -4px;padding:0;border:0;border-radius:5px;background:none;color:var(--muted);cursor:pointer;opacity:.55}
+.acct:hover .rename-btn,.rename-btn:focus-visible{opacity:1}
+.rename-btn:hover{color:var(--ink);background:var(--accent-wash)}
+.rename-btn svg{width:14px;height:14px}
+.rename-btn:focus-visible,form.rename :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+form.rename{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+form.rename input{width:150px;font:inherit;font-weight:650;font-size:14px;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:2px 7px}
+form.rename input[aria-invalid=true]{border-color:var(--critical)}
+form.rename button{font:inherit;font-size:12px;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:3px 10px;cursor:pointer}
+form.rename button:hover{border-color:var(--accent)}
+form.rename .why{flex-basis:100%;font-size:12px;color:var(--critical)}
+.rank{color:var(--muted);font-size:12px;white-space:nowrap}
+.rank b{font-size:14px;font-weight:650;color:var(--ink2);font-variant-numeric:tabular-nums}
+.meter{margin:16px 0 0}
+.meter .row{display:flex;justify-content:space-between;align-items:baseline;font-size:12.5px;color:var(--ink2)}
+.balance{display:inline-flex;align-items:center;gap:9px}
+.meter .val{font-size:22px;line-height:1.2;font-weight:650;letter-spacing:-.04em;color:var(--ink);font-variant-numeric:tabular-nums}
+.meter .val small{font-size:12px;font-weight:400;letter-spacing:0;color:var(--muted)}
+.pace{display:inline-flex;align-items:center;justify-content:center;width:22px;height:24px;color:var(--muted);border-radius:4px;cursor:help}
+.pace svg{width:17px;height:17px}
+.pace.exhausted{color:var(--critical)}
+.pace:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.track{position:relative;height:10px;border-radius:3px;background:var(--track);margin:12px 0}
+.fills{position:absolute;inset:0;border-radius:inherit;overflow:hidden}
+.bar{height:100%;background:var(--fill)}
+.reserve{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--track) 62%,transparent)}
+.gap{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--track) 0 3px,var(--ahead) 3px 6px)}
+.gap.over{background:repeating-linear-gradient(135deg,var(--behind) 0 3px,var(--track) 3px 6px)}
+.bartip{position:fixed;z-index:30;max-width:260px;padding:6px 9px;border-radius:6px;background:#1d1d1b;color:#f0efec;font-size:12px;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none;transform:translate(-50%,calc(-100% - 8px))}
+.bartip b{font-weight:650}
+@media(prefers-reduced-motion:no-preference){.bar,.gap{transition:width .3s ease,left .3s ease}}
+.mark{position:absolute;z-index:2;top:-5px;bottom:-5px;width:2px;background:var(--critical);transform:translateX(-1px);pointer-events:none}
+.limit-slider{position:absolute;z-index:3;left:-7px;top:-10px;width:calc(100% + 14px);height:28px;margin:0;padding:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:ew-resize;touch-action:pan-y;border:0;border-radius:6px}
+.limit-slider::-webkit-slider-runnable-track{height:8px;background:transparent}
+.limit-slider::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:14px;height:28px;margin-top:-10px;background:transparent;border:0}
+.limit-slider::-moz-range-track{height:8px;background:transparent}
+.limit-slider::-moz-range-thumb{width:14px;height:28px;background:transparent;border:0}
+.limit-slider:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.routing-settings{border-top:1px solid var(--line);padding-top:16px}
+.routing-settings summary{font-weight:600;color:var(--ink2)}
+.routing-settings .rules{margin-top:12px}
+.settings-hint{font-weight:400;color:var(--muted);margin-left:8px;font-size:12px}
+.meter .when{font-size:12px;color:var(--muted)}
+.foot{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.foot b{color:var(--ink2);font-weight:600;font-variant-numeric:tabular-nums}
+.why{color:var(--ink2)}
+details{margin-top:28px}
+summary{cursor:pointer;color:var(--muted);font-size:13px}
+.wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin-top:8px;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top;white-space:nowrap}
+th{font-size:12px;color:var(--muted);font-weight:600}
+td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
+button,input{font:inherit;color:inherit}
+button.state{cursor:pointer;background:transparent}
+button.state:disabled{cursor:default}
+button.state:focus-visible,form.limit :focus-visible,.keyform :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+form.limit{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;margin-top:8px;font-size:12px;color:var(--ink2)}
+form.limit label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:28px}
+form.limit input[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;width:30px;height:18px;border:1px solid var(--line);border-radius:999px;background:var(--track);margin:0;cursor:pointer;flex-shrink:0}
+form.limit input[type=checkbox]:before{content:"";position:absolute;width:12px;height:12px;left:2px;top:2px;border-radius:50%;background:var(--muted)}
+form.limit input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
+form.limit input[type=checkbox]:checked:before{transform:translateX(12px);background:#fff}
+form.limit input[type=number],.keyform input{width:56px;padding:3px 6px;border:1px solid var(--control-border);border-radius:6px;background:var(--control);font-variant-numeric:tabular-nums}
+.keyform input{width:260px}
+form.limit button,.keyform button{padding:3px 12px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
+form.limit :disabled{cursor:default;opacity:.7}
+@media(max-width:480px){body{padding:16px}.head{align-items:flex-start;flex-wrap:wrap}.settings-hint{display:block;margin:4px 0 0 14px}}
+.msg{border:1px solid var(--line);border-left:3px solid var(--accent);background:var(--card);border-radius:8px;padding:8px 12px;margin:0 0 12px}
+.msg.bad{border-left-color:var(--critical)}
+.keyform{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 12px}
+.refresh-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:0 0 18px;font-size:12px;color:var(--ink2)}
+.refresh-controls label{display:inline-flex;align-items:center;gap:8px}
+.refresh-controls select,.refresh-controls button{font:inherit;color:var(--ink);border:1px solid var(--control-border);border-radius:6px;background:var(--control);padding:5px 10px}
+.select{position:relative;display:inline-flex}
+.select select{appearance:none;-webkit-appearance:none;padding-right:30px;cursor:pointer}
+.select:after{content:"";position:absolute;right:12px;top:50%;width:6px;height:6px;border-right:1.5px solid var(--ink2);border-bottom:1.5px solid var(--ink2);transform:translateY(-70%) rotate(45deg);pointer-events:none}
+.refresh-controls option{color:var(--ink);background:var(--control)}
+.order-note{margin-left:auto;font-size:12px;color:var(--muted)}
+button.link{border:0;background:none;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+button.link:disabled{color:var(--muted);cursor:default;text-decoration:none}
+.grip{display:inline-grid;grid-template-columns:repeat(2,3px);gap:3px;padding:4px 3px;margin:-4px 6px -4px -6px;border-radius:4px;cursor:grab;vertical-align:middle}
+.grip i{width:3px;height:3px;border-radius:50%;background:var(--muted)}
+.grip:hover i{background:var(--ink2)}
+.grip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.name.handle{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.slot{position:absolute;border:2px dashed var(--line);border-radius:12px;box-sizing:border-box;pointer-events:none}
+.acct.lifted{position:relative;z-index:5;box-shadow:0 12px 32px rgba(0,0,0,.35);background:linear-gradient(var(--card),var(--card)),var(--control)}
+.acct.lifted.landing{box-shadow:0 2px 6px rgba(0,0,0,.2)}
+.acct.pref.lifted.landing{box-shadow:inset 0 0 0 1px var(--accent)}
+.acct.pref.lifted{box-shadow:inset 0 0 0 1px var(--accent),0 12px 32px rgba(0,0,0,.35);background:linear-gradient(var(--accent-wash),var(--accent-wash)),var(--control)}
+body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
+.prio{width:46px;padding:2px 4px;border:1px solid var(--control-border);border-radius:6px;background:var(--control);color:var(--ink);font:inherit;font-weight:650;text-align:center;font-variant-numeric:tabular-nums}
+.prio:disabled{border-color:transparent;background:transparent;opacity:1}
+.prio:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.refresh-controls button{cursor:pointer}
+.refresh-controls :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#refresh-note{color:var(--muted)}
+</style></head><body>
+{{define "pace"}}<span class="pace{{if eq .State "exhausted"}} exhausted{{end}}" tabindex="0" role="img" aria-label="{{or .Label "Pace unavailable"}}" title="{{or .Label "Pace unavailable"}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{if eq .State "exhausted"}}<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>{{else if eq .State "ahead"}}<path d="m3 17 6-6 4 4 8-10M15 5h6v6"/>{{else if eq .State "under"}}<path d="m3 7 6 6 4-4 8 10M15 19h6v-6"/>{{else if eq .State "on"}}<path d="M4.9 19a9 9 0 1 1 14.2 0M12 13l4-5"/><circle cx="12" cy="13" r="1"/>{{else}}<path d="M7 12h10"/>{{end}}</svg></span>{{end}}
+{{define "meter"}}<div class="meter" data-key="{{.Label}}"><div class="row"><span>{{.Label}}</span><span class="balance"><span class="val">{{if ge .W 0}}{{.W}}% <small>left</small>{{else}}<small>No data</small>{{end}}</span>{{template "pace" .Pace}}</span></div>
+<div class="track" data-label="{{.Label}}" data-w="{{.W}}"{{if .Pace.TimeLeft}} data-t="{{width .Pace.TimeLeft}}"{{end}}{{if .Limit.Field}}{{if .Limit.On}} data-limit="{{.Limit.Value}}"{{end}}{{else if ge .L 0}} data-limit="{{.L}}"{{end}}><div class="fills"><div class="bar" role="meter" aria-label="{{.Label}} left" aria-valuemin="0" aria-valuemax="100"{{if ge .W 0}} aria-valuenow="{{.W}}"{{end}} style="width:{{if ge .W 0}}{{.W}}{{else}}0{{end}}%"></div>{{if .Limit.Field}}<div class="reserve" style="width:{{reserve .W .Limit.Value}}%"{{if not .Limit.On}} hidden{{end}}></div>{{end}}{{with gap .W .Pace}}<div class="gap{{if .Over}} over{{end}}" style="left:{{.From}}%;width:{{.Size}}%" aria-label="{{.Title}}"></div>{{end}}</div>{{if .Limit.Field}}<div class="mark" style="left:{{.Limit.Value}}%"{{if not .Limit.On}} hidden{{end}} aria-hidden="true"></div><input class="limit-slider" type="range" min="0" max="100" step="1" value="{{.Limit.Value}}" aria-label="{{.Label}} limit for {{.Account}}, percent left"{{if not .Limit.On}} hidden{{end}} disabled>{{else if ge .L 0}}<div class="mark" style="left:{{.L}}%" title="limit {{.L}}%" aria-hidden="true"></div>{{end}}</div>
+<div class="when">{{if .At}}resets {{.At}}{{if .In}} · {{.In}}{{end}}{{else}}reset time unknown{{end}}</div>
+{{if .Limit.Field}}<form class="limit" data-switch="{{.Limit.Field}}" data-pct="{{.Limit.PctField}}" data-saved-on="{{.Limit.On}}" data-saved-value="{{.Limit.Value}}"><label><input type="checkbox"{{if .Limit.On}} checked{{end}} disabled role="switch" aria-label="Enable {{.Label}} limit for {{.Account}}"><span class="limit-state">{{if .Limit.On}}Stop below{{else}}Off · stop below{{end}}</span></label><input type="number" min="0" max="100" step="1" value="{{.Limit.Value}}" disabled aria-label="{{.Label}} limit for {{.Account}}, percent left"> % left <button type="submit" hidden disabled>Save</button></form>{{end}}
+</div>{{end}}
+<header><h1>Usage routing</h1><span id="updated" class="sub">{{with .Status}}Usage checked {{.Updated}}{{if ne .SettingsSource "dashboard"}} ({{.SettingsSource}} in use){{end}}{{end}}</span></header>
+<div class="refresh-controls"><label for="refresh-interval">Usage updates <span class="select"><select id="refresh-interval" data-seconds="{{with .Status}}{{.RefreshSeconds}}{{else}}60{{end}}" disabled><option value="0">Manual only</option><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option><option value="300">Every 5 minutes</option></select></span></label><button type="button" id="refresh-now">Update usage now</button><span class="sub">Fresh provider usage. Limit saves apply immediately.</span><span id="refresh-note" role="status" aria-live="polite"></span></div>
+<noscript><p class="warn">Enable JavaScript for automatic updates and limit editing.</p></noscript>
+<p id="msg" class="msg" role="status" aria-live="polite" hidden></p>
+<form id="keyform" class="keyform" hidden><label>Management key <input type="password" autocomplete="current-password" required></label><button type="submit">Use key</button><span class="sub">Kept only for this browser tab.</span></form>
+<main id="status-content"{{with .Status}} data-config="{{.ConfigJSON}}" data-pending-limits="{{.PendingLimitFields}}" data-poll-request="{{.UsageRefreshRequest}}" data-apply-errors="{{len .Errors}}"{{end}}>{{if .Problem}}<p class="warn">{{.Problem}}</p>{{else}}{{with .Status}}
+{{if $.Stale}}<p class="warn">The last run is more than 15 minutes old; the controller may be stopped.</p>{{end}}
+{{range .Errors}}<p class="warn">{{.}}</p>{{end}}
+{{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note" title="New conversations start on the first account in your order. The next one takes over while it is under the 5-hour headroom, at its limit, used up or cooling down.">{{if .ManualOrder}}Your order · <button type="button" class="link order-reset" data-order-field="{{.FirstChoiceField}}" disabled>Use automatic order</button>{{else}}Automatic order · drag a card or change its number to set yours{{end}}</span>{{end}}</div>
+{{$n := len .Accounts}}<div class="accts" data-order-field="{{.FirstChoiceField}}" data-choices="{{join .Choices}}">{{range .Accounts}}
+<section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}">
+<div class="head"><div class="name"{{if .Preferred}} title="Selected for new conversations"{{end}}>{{if gt $n 1}}<span class="grip" role="button" tabindex="0" aria-label="Move {{.Account}}; arrow keys change its priority" title="Drag the card title to reorder" hidden><i></i><i></i><i></i><i></i><i></i><i></i></span>{{end}}{{.Account}}</div><button type="button" class="rename-btn" aria-label="Rename {{.Account}}" title="Rename" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button><form class="rename" data-old="{{.Account}}" hidden><input type="text" value="{{.Account}}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="New name for {{.Account}}"><button type="submit">Save</button><button type="button" class="cancel">Cancel</button></form><label class="rank" title="Your order: new conversations start on 1 while it is usable.">Priority {{if gt $n 1}}<input class="prio" type="number" min="1" max="{{$n}}" step="1" value="{{.Position}}" aria-label="Priority for {{.Account}}" disabled>{{else}}<b>{{.Position}}</b>{{end}}</label></div>
+{{template "meter" (dict "Label" "5-hour window" "W" (width .FivePct) "L" (width .LimitPct) "At" .FiveAt "In" .FiveIn "Limit" .FiveLimit "Account" .Account "Pace" .FivePace)}}
+{{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
+
+{{if or .Stopped (not .Enabled) .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if not .Enabled}}<span>Disabled</span>{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
+</section>{{end}}</div></div>{{end}}
+<details id="routing-settings" class="routing-settings"><summary>Routing settings <span class="settings-hint">Account selection and switching rules</span></summary>
+<div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{with .Note}}<p>{{.}}</p>{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>
+</details>
+<details id="table-view"><summary>Table view</summary>{{range .Providers}}<div class="wrap" data-key="{{.Name}}"><table><caption class="sub" style="text-align:left;text-transform:capitalize">{{.Name}}</caption>
+<tr><th>Account</th><th class="r">Limit</th><th class="r">Priority</th><th>Class</th><th class="r">5h left</th><th>5h resets</th><th class="r">Week left</th><th>Week resets</th><th>5h pace</th><th>Weekly pace</th><th>Why</th></tr>
+{{range .Accounts}}<tr><td>{{.Account}}{{if .Stopped}} (stopped){{else if not .Enabled}} (disabled){{end}}</td><td class="r">{{or .Limit "-"}}</td><td class="r">{{or .Rank "—"}}</td><td>{{.Class}}</td><td class="r">{{.FiveLeft}}</td><td>{{.FiveReset}}</td><td class="r">{{.WeekLeft}}</td><td>{{.WeekReset}}</td><td>{{template "pace" .FivePace}}</td><td>{{template "pace" .WeekPace}}</td><td>{{range .Reasons}}{{.}} {{end}}{{if .Note}}note: {{.Note}}{{end}}</td></tr>{{end}}
+</table></div>{{end}}</details>
+{{end}}{{end}}</main>
+<script>` + pageScript + `</script>
+</body></html>`))
+
+func loadStatus(path string, now time.Time) view {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return view{Problem: "No status yet: the controller has not written " + path + "."}
+	}
+	var s status
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return view{Problem: "The status file could not be read: " + err.Error()}
+	}
+	v := view{Status: &s}
+	if at, err := time.Parse(time.RFC3339Nano, s.At); err != nil || now.Sub(at) > staleAfter {
+		v.Stale = true
+	}
+	return v
+}
+
+func render(v view) []byte {
+	var out bytes.Buffer
+	if err := page.Execute(&out, v); err != nil {
+		return []byte("<!doctype html><title>Usage routing</title><p>Page error: " +
+			template.HTMLEscapeString(err.Error()) + "</p>")
+	}
+	return out.Bytes()
+}
+
+func renderPage() []byte {
+	return render(loadStatus(statusPath, time.Now()))
+}
