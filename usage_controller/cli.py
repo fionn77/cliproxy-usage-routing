@@ -9,14 +9,15 @@ from datetime import datetime, timezone
 from . import controller
 from . import localtime
 from . import policy as policy_mod
-from . import naming, reset_watch, status_page
+from . import banked, naming, reset_watch, status_page
+from . import usage as usage_mod
 from .mgmt import Management, ManagementError
 
 LOCAL = localtime.LOCAL
 # Commands that talk to the proxy; the switches live in its config
 # (Plugins page → usage-routing), so enable/disable/set need it too.
 NEEDS_KEY = {"status", "run", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename",
-             "resets"}
+             "resets", "banked"}
 
 
 def _when(iso: str | None, now: datetime) -> str:
@@ -162,6 +163,87 @@ def apply_rename_request(api: Management | None = None) -> str | None:
         return None
 
 
+def use_banked(api: Management, policy: dict, alias: str, nonce: str = "") -> dict:
+    """Use one banked reset of an account (caller holds the run lock). Records
+    the outcome for the page, clears the proxy's cooldown and asks for fresh
+    usage when a reset was spent. Returns {spent, code, text}."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    name = policy_mod.resolve_account(policy, alias)
+    auth_file = next((f for f in api.auth_files() if f["name"] == name), None)
+    provider = auth_file and (auth_file.get("provider") or auth_file.get("type"))
+    state = controller.load_state()
+    if not auth_file:
+        outcome = {"spent": False, "code": "error", "text": f"Not used: no account {alias}."}
+    else:
+        try:
+            outcome = banked.use(api, provider, auth_file, usage_mod.usage_request(provider, auth_file), state, now)
+        except (banked.BankedError, ManagementError) as exc:
+            outcome = {"spent": False, "code": "error", "text": f"Not used: {exc}."}
+    if outcome["spent"]:
+        try:
+            api.reset_cooldown(auth_file["auth_index"])
+        except ManagementError as exc:
+            outcome["text"] += f" (The proxy's cooldown was not cleared: {exc}.)"
+        state.setdefault("banked", {}).pop(name, None)       # re-read with the fresh usage
+    if auth_file:
+        state.setdefault("banked_results", {})[name] = {**outcome, "nonce": nonce, "at": now.isoformat()}
+    controller.save_state(state)
+    if outcome["spent"]:
+        api.patch_plugin_config(policy_mod.PLUGIN_ID, {"usage_refresh_request": int(now.timestamp() * 1000)})
+    print(f"banked reset {alias}: {outcome['text']}")
+    return outcome
+
+
+def apply_banked_request(api: Management | None = None) -> None:
+    """Carry out "Use banked reset" from the Usage routing page
+    (`banked_reset_request`: "alias>nonce"). Cleared whether or not it applied;
+    the page waits for the outcome with that nonce. Never blocks a run."""
+    try:
+        api = api or Management()
+        raw = (api.plugin_config(policy_mod.PLUGIN_ID) or {}).get("banked_reset_request")
+        if not raw or not isinstance(raw, str):
+            return
+        api.patch_plugin_config(policy_mod.PLUGIN_ID, {"banked_reset_request": ""})
+        alias, _, nonce = raw.partition(">")
+        use_banked(api, policy_mod.load(), alias.strip(), nonce.strip())
+    except (ManagementError, ValueError, OSError) as exc:
+        print(f"warning: banked reset request not applied: {exc}", file=sys.stderr)
+
+
+def cmd_banked(args, policy):
+    """banked: list | use ALIAS [--yes]"""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    if args.action == "use":
+        if not args.account:
+            sys.exit("usage: cliproxy-usage banked use ACCOUNT [--yes]")
+        if not args.yes:
+            answer = input(f"Use one banked reset of {args.account}? It clears its usage windows and cannot be undone. [y/N] ")
+            if answer.strip().lower() not in ("y", "yes"):
+                sys.exit("not used")
+        with controller.run_lock(wait=True) as _:
+            outcome = use_banked(Management(), policy, args.account)
+        sys.exit(0 if outcome["spent"] else 1)
+    state = controller.load_state()
+    names = {target: alias for alias, target in policy["aliases"].items()}
+    shown = False
+    for name, alias in sorted(names.items(), key=lambda item: item[1]):
+        entry = controller.banked_of(state, name, now)
+        if not entry:
+            continue
+        shown = True
+        expires = entry.get("expires")
+        when = f", expires {_when(expires.replace('Z', '+00:00'), now)}" if expires else ""
+        state_text = "usable now" if entry.get("usable") else (entry.get("why") or "not usable now")
+        print(f"{alias:<16}{entry['available']} banked reset(s){when}; {state_text}" if entry["available"]
+              else f"{alias:<16}none")
+        if entry.get("result"):
+            print(f"{'':<16}last use: {entry['result']['text']}")
+    if not shown:
+        print("no banked reset information yet (it comes with the next live usage check)")
+
+
 def cmd_rename(args, policy):
     """Rename an account everywhere: policy file, dashboard fields, order."""
     rename_everywhere(Management(), args.old, args.new)
@@ -184,6 +266,7 @@ def run_cycle(args, policy, source):
             if controller.deferring_unit():
                 return None, policy, source
             apply_rename_request()
+            apply_banked_request()
             name_new_accounts()
             latest, latest_source = load_policy("run")
             report = controller.cycle(latest, dry_run=False, cached_only=observations is None,
@@ -461,6 +544,10 @@ def build_parser():
     p = sub.add_parser("override", help="reset overrides: list | add ACCOUNT WINDOW TIME [NOTE] | remove N | prune")
     p.add_argument("action", choices=["list", "add", "remove", "prune"])
     p.add_argument("rest", nargs="*")
+    p = sub.add_parser("banked", help="banked resets: list | use ACCOUNT [--yes]")
+    p.add_argument("action", nargs="?", default="list", choices=["list", "use"])
+    p.add_argument("account", nargs="?")
+    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     p = sub.add_parser("resets", help="reset watch: show | check (now) | test URL|NAME [PROVIDER]")
     p.add_argument("action", nargs="?", default="show", choices=["show", "check", "test"])
     p.add_argument("rest", nargs="*")
@@ -515,6 +602,8 @@ def main(argv=None):
             print(json.dumps(policy, indent=2))
         elif args.command == "override":
             cmd_override(args, policy)
+        elif args.command == "banked":
+            cmd_banked(args, policy)
         elif args.command == "resets":
             cmd_resets(args, policy)
         elif args.command == "reset-priorities":

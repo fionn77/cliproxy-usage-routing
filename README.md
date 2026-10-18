@@ -229,6 +229,32 @@ community trackers that follow those accounts. It is **off** by default
   only seeds history, so old posts never notify. State: `reset-watch.json`
   next to the controller state (public posts and source health only).
 
+## Banked resets
+
+A banked reset is a one-off reset of an account's usage that you apply
+yourself, when you choose (Claude "reset grants", Codex "rate-limit reset
+credits"); they expire after about a month. CLIProxyAPI's Management Center
+uses them on its Quota page; `usage_controller/banked.py` follows the same
+flow through `api-call`, so the Usage routing page and the CLI can too.
+
+- **Seen with the usage checks.** Claude's usage check asks for the grants as
+  well (`cedar_ember=1`); Codex's carries the credit counts, and its credit
+  list (read at most every 30 minutes while one is available) the expiry.
+- **The card** shows "1 banked reset · expires …" and a **Use** button, which
+  asks for confirmation and saves `banked_reset_request` ("alias>nonce"); the
+  settings run uses it and the card shows the outcome for 30 minutes. Use is
+  disabled with the reason when the provider would refuse (e.g. Claude grants
+  that need the account at its limit, a cooldown); OpenAI itself answers
+  "nothing to reset" without spending a credit while the account is not
+  limited.
+- **Safety.** One request id per attempt, reused for ten minutes, so retrying
+  a lost answer cannot spend a second reset; after a reset the proxy's
+  routing cooldown for the account is cleared and fresh usage is read.
+- **Reminders** (Home Assistant): an account got a banked reset; an unused one
+  expires within two days. Home Assistant cannot use them.
+- `cliproxy-usage banked` lists them; `cliproxy-usage banked use ACCOUNT`
+  uses one (asks first; `--yes` skips the question).
+
 ## The dashboard plugin
 
 `plugin/usage-routing` declares no scheduler, executor or request hook. It
@@ -246,7 +272,8 @@ provides:
   `reset_watch_spend_reserve`, `reset_watch_<provider>_minutes`,
   `reset_sources_<provider>`,
   `usage_refresh_seconds` (0/15/30/60/120/300), `first_choice_<provider>`, `weekly_choice_<provider>`,
-  and the internal `usage_refresh_request` and `rename_account`
+  and the internal `usage_refresh_request`, `rename_account` and
+  `banked_reset_request`
   (`dashboard_fields()` in `usage_controller/policy.py`). Invalid values are
   ignored with a warning. CLI changes write there too, and to the policy file
   as a fallback copy.
@@ -362,6 +389,8 @@ cliproxy-usage override add claude-work weekly 2026-10-16T09:00 announced early 
 cliproxy-usage override list | remove N | prune
 cliproxy-usage enable reset-watch
 cliproxy-usage set reset-watch.sources.codex "codex-reset.com, codex-resets.com"
+cliproxy-usage banked              # banked resets per account (expiry, usable now)
+cliproxy-usage banked use claude-work   # use one (asks first)
 cliproxy-usage resets              # sources, pending announcement, last reset
 cliproxy-usage resets check        # check every source now
 cliproxy-usage resets test https://example.org/feed.xml claude   # how a source would be read

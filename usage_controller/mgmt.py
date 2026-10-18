@@ -71,5 +71,9 @@ class Management:
     def set_priority(self, name: str, priority: int) -> None:
         self._request("PATCH", "/auth-files/fields", {"name": name, "priority": int(priority)})
 
+    def reset_cooldown(self, auth_index: str) -> None:
+        """Clear the proxy's routing cooldown for an account (after a banked reset)."""
+        self._request("POST", "/routing/cooldown/reset", {"auth_index": auth_index}, base=self.v8)
+
     def set_disabled(self, name: str, disabled: bool) -> None:
         self._request("PATCH", "/auth-files/status", {"name": name, "disabled": bool(disabled)})

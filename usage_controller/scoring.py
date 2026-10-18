@@ -55,6 +55,7 @@ class Usage:
     limit_reached: bool = False
     source: str = "live"                 # live | passive
     observed_at: Optional[datetime] = None
+    banked: Optional[dict] = None        # banked resets from a live reading (banked.py); not scored
 
 
 @dataclass

@@ -267,3 +267,28 @@ func TestTimesCarryTheirMomentForTheViewersZone(t *testing.T) {
 		}
 	}
 }
+
+func TestBankedResetLineAndButton(t *testing.T) {
+	now := time.Date(2026, 10, 18, 11, 0, 0, 0, time.UTC)
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
+		Providers: []provider{{Name: "claude", Accounts: []account{
+			{Account: "claude-gmail", Enabled: true, Banked: &bankedView{Available: 1, Usable: true,
+				Expires: "2026-10-22T16:00:00+00:00", ExpiresText: "Thu 18:00"}},
+			{Account: "claude-john", Enabled: true, Banked: &bankedView{Available: 1, Why: "usable once this account is at its limit"}},
+			{Account: "claude-work", Enabled: true, Banked: &bankedView{Result: "Limits reset.", Spent: true, Nonce: "1700"}},
+			{Account: "claude-none", Enabled: true}}}}})
+	out := string(render(loadStatus(path, now)))
+	for _, want := range []string{
+		`1 banked reset · expires <time datetime="2026-10-22T16:00:00&#43;00:00" data-f="moment">Thu 18:00</time>`,
+		`<button type="button" class="banked-use" data-account="claude-gmail" data-usable="true" disabled>Use</button>`,
+		`data-account="claude-john" data-usable="false" title="usable once this account is at its limit" disabled>`,
+		`<span class="bwhy">usable once this account is at its limit</span>`,
+		`data-banked-nonce="1700"><span class="bresult spent">Limits reset.</span>`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("banked line lacks %q", want)
+		}
+	}
+	if strings.Count(out, `class="banked"`) != 3 {
+		t.Fatal("an account without banked resets shows a banked line")
+	}
+}

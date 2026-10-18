@@ -12,7 +12,8 @@ never the proxy, so a broken Home Assistant link cannot affect routing.
 - Transitions worth a phone notification go to EVENT_TOPIC (QoS 1, not
   retained): an account paused at its limit or used up, an account back, and
   a provider with no usable account left or usable again, and reset watch
-  news (an announced, reported or banked reset; trackers down or back). A
+  news (an announced, reported or banked reset; trackers down or back), and
+  an account's own banked reset (new, or expiring within two days unused). A
   Home Assistant automation forwards them to the Companion app.
 
 State (~/.local/state/cliproxy-usage/home-assistant.json) keeps what was sent
@@ -140,6 +141,10 @@ def model(status: dict) -> dict:
                 "week_even": (a.get("week_pace") or {}).get("time_left"),
                 "five_limit": limit_line(a.get("five_limit")),
                 "week_limit": limit_line(a.get("week_limit")),
+                # Banked resets, for the reminders (not shown on the card).
+                "banked": (a.get("banked") or {}).get("available", 0),
+                "banked_expires": minute((a.get("banked") or {}).get("expires") or None),
+                "banked_soon": _expires_soon(a.get("banked"), status.get("at")),
                 "provider": p["name"], "account": a["account"], "position": a.get("position"),
                 **({"status_url": STATUS_URL} if STATUS_URL else {}),
             }
@@ -163,6 +168,13 @@ def model(status: dict) -> dict:
                                         for src in p["reset_watch"]["sources"]]} if p.get("reset_watch") else None,
         }
     return providers
+
+
+def _expires_soon(banked: dict | None, at: str | None) -> bool:
+    """An unused banked reset that expires within two days."""
+    if not banked or not banked.get("available") or not banked.get("expires") or not at:
+        return False
+    return datetime.fromisoformat(banked["expires"]) - datetime.fromisoformat(at) <= timedelta(days=2)
 
 
 def summary(accounts: dict) -> str:
@@ -288,6 +300,20 @@ def reset_events(provider: str, now: datetime, new: dict | None, old: dict | Non
     return out
 
 
+def banked_events(provider: str, name: str, a: dict, was: dict, now: datetime) -> list[dict]:
+    """An account got a banked reset, or one expires within two days unused."""
+    tag, where = f"cliproxy-banked-{slug(name)}", "Use it on the Usage routing page when the account is at its limit."
+    expires = f", expires {local_time(a['banked_expires'], now)}" if a.get("banked_expires") else ""
+    if a.get("banked", 0) > was.get("banked", 0):
+        return [_event("banked_available", f"{name}: banked reset available",
+                       f"{a['banked']} banked reset{'s' if a['banked'] > 1 else ''}{expires}. {where}", tag,
+                       provider=provider, account=name)]
+    if a.get("banked_soon") and not was.get("banked_soon"):
+        return [_event("banked_expiring", f"{name}: banked reset expires soon",
+                       f"Unused{expires}. {where}", tag, high=True, provider=provider, account=name)]
+    return []
+
+
 def events(before: dict, after: dict, now: datetime) -> list[dict]:
     """Notifications for transitions between two snapshots (model() output)."""
     out = []
@@ -312,6 +338,8 @@ def events(before: dict, after: dict, now: datetime) -> list[dict]:
             continue
         for name, a in p["accounts"].items():
             was = old["accounts"].get(name)
+            if was is not None:
+                out += banked_events(provider, name, a, was, now)
             if was is None or was["status"] == a["status"]:
                 continue
             tag = f"cliproxy-{slug(name)}"

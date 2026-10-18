@@ -287,6 +287,21 @@ def watch_view(w: dict | None, now: datetime) -> dict | None:
     return view
 
 
+def banked_view(entry: dict | None, now: datetime) -> dict | None:
+    """An account's banked resets for its card: count, expiry, whether "Use"
+    works now (else why not), and the last use's outcome (30 minutes)."""
+    if not entry:
+        return None
+    result = entry.get("result") or {}
+    if not entry.get("available") and not result:
+        return None
+    expires = (entry.get("expires") or "").replace("Z", "+00:00")
+    return {"available": int(entry.get("available") or 0), "usable": bool(entry.get("usable")),
+            "why": entry.get("why") or "", "expires": expires,
+            "expires_text": _moment(expires, now) if expires else "",
+            "result": result.get("text") or "", "spent": bool(result.get("spent")), "nonce": result.get("nonce") or ""}
+
+
 def build(report: dict, policy: dict, settings_source: str) -> dict:
     now = datetime.fromisoformat(report["at"])
     names = {row["name"]: display_name(row) for row in report["accounts"]}
@@ -327,6 +342,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                 "score": "-" if row["score"] is None else f"{row['score']:.2f}",
                 "reasons": [scrub(r, names) for r in row["reasons"]],
                 "note": scrub(row["note"] or "", names),
+                "banked": banked_view(row.get("banked"), now),
             })
         # Cards follow your order (5-hour list, then weekly) when one is saved,
         # else the routing order.

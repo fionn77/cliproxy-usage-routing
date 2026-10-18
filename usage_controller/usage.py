@@ -11,8 +11,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from .scoring import Usage
+from . import banked
 
-CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+# cedar_ember=1 adds the banked reset grants (banked.py) to the same answer.
+CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
 CLAUDE_HEADERS = {
     "Authorization": "Bearer $TOKEN$",
     "Content-Type": "application/json",
@@ -68,7 +70,7 @@ def parse_claude(body: dict, now: datetime) -> Usage:
         raise ValueError("Claude usage payload lacks five_hour/seven_day utilization")
     return Usage(_num(five.get("utilization")), _time(five.get("resets_at")),
                  _num(week.get("utilization")), _time(week.get("resets_at")),
-                 False, "live", now)
+                 False, "live", now, banked.claude_banked(body.get("cedar_ember"), now))
 
 
 def _codex_window(window: dict, now: datetime):
@@ -99,7 +101,7 @@ def parse_codex(body: dict, now: datetime) -> Usage:
     if five_used is None or week_used is None:
         raise ValueError("Codex usage payload lacks used_percent")
     reached = bool(limit.get("limit_reached")) or limit.get("allowed") is False
-    return Usage(five_used, five_reset, week_used, week_reset, reached, "live", now)
+    return Usage(five_used, five_reset, week_used, week_reset, reached, "live", now, banked.codex_banked(body))
 
 
 def parse_live(provider: str, body: dict, now: datetime) -> Usage:

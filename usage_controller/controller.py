@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import localtime
 from . import policy as policy_mod
+from . import banked as banked_mod
 from . import reset_watch
 from . import usage as usage_mod
 from .mgmt import Management, ManagementError
@@ -212,13 +213,52 @@ def collect(api: Management, policy: dict, state: dict, now: datetime, record: b
             if record and usage:
                 state.setdefault("usage_cache", {})[name] = {
                     key: value.isoformat() if isinstance(value, datetime) else value
-                    for key, value in asdict(usage).items()}
+                    for key, value in asdict(usage).items() if key != "banked"}
+                if usage.banked is not None and usage.observed_at == now:
+                    note_banked(api, provider, auth_file, usage.banked, state, now)
             if error:
                 notes[name] = error
         accounts.append(Account(name=name, provider=provider, alias=policy_mod.alias_of(policy, name),
                                 disabled=disabled, held=held, cooling=_cooling(auth_file),
                                 priority=_priority(auth_file), usage=usage))
     return accounts, notes
+
+
+def note_banked(api: Management, provider: str, auth_file: dict, found: dict, state: dict, now: datetime) -> None:
+    """Keep an account's banked resets from a live reading. Codex counts come
+    without dates, so its credit list is read (at most every 30 minutes) while
+    one is available."""
+    store = state.setdefault("banked", {})
+    old = store.get(auth_file["name"]) or {}
+    entry = {**found, "observed_at": now.isoformat()}
+    if provider == "codex" and found["available"]:
+        checked = old.get("expires_checked_at")
+        if old.get("available") == found["available"] and checked and \
+                now - datetime.fromisoformat(checked) < timedelta(minutes=30):
+            entry.update(expires=old.get("expires"), expires_checked_at=checked)
+        else:
+            call = usage_mod.usage_request(provider, auth_file)
+            try:
+                status, body = api.api_call({**call, "url": banked_mod.CODEX_CREDITS_URL,
+                                             "header": {**call["header"], **banked_mod.CODEX_EXTRA_HEADERS}})
+                entry["expires"] = banked_mod.codex_expiry(body) if status == 200 else old.get("expires")
+            except ManagementError:
+                entry["expires"] = old.get("expires")
+            entry["expires_checked_at"] = now.isoformat()
+    store[auth_file["name"]] = entry
+
+
+def banked_of(state: dict, name: str, now: datetime) -> dict | None:
+    """An account's banked resets as last seen (at most a day old), with the last use."""
+    entry = (state.get("banked") or {}).get(name)
+    if not entry or now - datetime.fromisoformat(entry["observed_at"]) > timedelta(days=1):
+        entry = None
+    result = (state.get("banked_results") or {}).get(name)
+    if result and now - datetime.fromisoformat(result["at"]) > timedelta(minutes=30):
+        result = None
+    if not entry and not result:
+        return None
+    return {**(entry or {"available": 0, "usable": False}), "result": result}
 
 
 def enforce_limits(api: Management, accounts: list, policy: dict, state: dict,
@@ -276,7 +316,7 @@ def _left(usage) -> tuple:
     return tuple(None if get(key) is None else round(100 - get(key)) for key in ("five_used", "week_used"))
 
 
-def table(accounts, decisions, notes, now, stopped=None) -> list:
+def table(accounts, decisions, notes, now, stopped=None, state=None) -> list:
     """Sanitized rows for status output and the state file."""
     rows = []
     for account in accounts:
@@ -307,6 +347,7 @@ def table(accounts, decisions, notes, now, stopped=None) -> list:
             "source": usage.source if usage else None,
             "reasons": ranked.reasons if ranked else ([held["reason"]] if held and held.get("reason") else []),
             "note": notes.get(account.name),
+            "banked": banked_of(state or {}, account.name, now),
         })
     return rows
 
@@ -321,6 +362,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
     if poll_state is not None:
         state["fetch"] = poll_state.get("fetch", {})
         state["usage_cache"] = {**state.get("usage_cache", {}), **poll_state.get("usage_cache", {})}
+        state["banked"] = {**state.get("banked", {}), **poll_state.get("banked", {})}
         state["usage_checked_at"] = poll_state["usage_checked_at"]
         state["usage_refresh_request"] = poll_state["usage_refresh_request"]
     api = api or Management(timeout=policy["fetch"]["timeout_seconds"])
@@ -357,7 +399,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
             providers_state[provider] = decision.state
         except ManagementError as exc:
             errors.append(f"{provider}: {exc}")
-    rows = table(accounts, decisions, notes, now, state.get("stopped"))
+    rows = table(accounts, decisions, notes, now, state.get("stopped"), state)
     report = {
         "at": now.isoformat(),
         "usage_checked_at": state.get("usage_checked_at"),

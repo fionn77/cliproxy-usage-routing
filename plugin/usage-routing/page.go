@@ -139,6 +139,20 @@ type account struct {
 	Score     string       `json:"score"`
 	Reasons   []string     `json:"reasons"`
 	Note      string       `json:"note"`
+	Banked    *bankedView  `json:"banked"`
+}
+
+// bankedView is an account's banked resets (resets you apply yourself): the
+// count, expiry, whether Use works now (else why not) and the last outcome.
+type bankedView struct {
+	Available   int    `json:"available"`
+	Usable      bool   `json:"usable"`
+	Why         string `json:"why"`
+	Expires     string `json:"expires"`
+	ExpiresText string `json:"expires_text"`
+	Result      string `json:"result"`
+	Spent       bool   `json:"spent"`
+	Nonce       string `json:"nonce"`
 }
 
 type paceView struct {
@@ -289,7 +303,8 @@ if(!content||!updated){throw new Error('Unexpected response');}
 var config=JSON.parse(content.dataset.config||'{}');
 if(expected&&JSON.parse(content.dataset.pendingLimits||'[]').some(function(k){return Object.prototype.hasOwnProperty.call(expected,k);})){return false;}
 if(expected&&expected.rename_account&&!content.querySelector('section[data-key="'+CSS.escape(expected.rename_account.split('>')[1])+'"]')){return false;}
-if(expected&&(!Object.keys(expected).every(function(k){return k==='rename_account'||config[k]===expected[k];})||Number(content.dataset.applyErrors)>0||
+if(expected&&expected.banked_reset_request&&!content.querySelector('[data-banked-nonce="'+CSS.escape(expected.banked_reset_request.split('>')[1])+'"]')){return false;}
+if(expected&&(!Object.keys(expected).every(function(k){return k==='rename_account'||k==='banked_reset_request'||config[k]===expected[k];})||Number(content.dataset.applyErrors)>0||
 (expected.usage_refresh_request&&Number(content.dataset.pollRequest)!==expected.usage_refresh_request))){return false;}
 if(revision!==startedRevision){return false;}if(!canRefresh(expected)){return !!expected;}
 localize(content);localize(updated);patch(document.getElementById('status-content'),content);patch(document.getElementById('updated'),updated);wireEditors();
@@ -314,8 +329,9 @@ busy--;if(r.status===401||r.status===403){sessionStorage.removeItem(KEY);pending
 if(!r.ok){say('Save failed: HTTP '+r.status,true);return;}
 if(revision!==savedRevision){return;}if(done){done();}say('Saved. Applying…');confirmApplied(values,savedRevision);
 },function(e){busy--;say('Save failed: '+e.message,true);});}
-async function confirmApplied(values,savedRevision){confirming++;var until=Date.now()+15000;
-try{while(revision===savedRevision&&Date.now()<until){if(await refresh(values)){if(revision===savedRevision){say('Saved and applied.');}return;}await new Promise(function(resolve){setTimeout(resolve,150);});}
+async function confirmApplied(values,savedRevision){confirming++;var banked=values.banked_reset_request,until=Date.now()+(banked?60000:15000);
+try{while(revision===savedRevision&&Date.now()<until){if(await refresh(values)){if(revision===savedRevision){
+var out=banked&&document.querySelector('[data-banked-nonce="'+CSS.escape(banked.split('>')[1])+'"] .bresult');say(out?out.textContent:'Saved and applied.',!!out&&!out.classList.contains('spent'));}return;}await new Promise(function(resolve){setTimeout(resolve,150);});}
 if(revision===savedRevision){say('Saved. Waiting for the controller; check the status below.',true);}}
 finally{confirming--;}}
 keyForm.addEventListener('submit',function(e){e.preventDefault();var v=keyForm.querySelector('input').value.trim();if(!v){return;}
@@ -391,8 +407,13 @@ input.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefau
 input.addEventListener('input',function(){var p=problem();input.setAttribute('aria-invalid',String(!!p));if(p){why.textContent=p;f.appendChild(why);}else{why.remove();}});
 f.addEventListener('submit',function(e){e.preventDefault();var v=input.value.trim(),p=problem();if(p){why.textContent=p;f.appendChild(why);return;}
 if(v===f.dataset.old){close();return;}f.hidden=true;name.hidden=false;save({rename_account:f.dataset.old+'>'+v});});}
+function wireBanked(b){b.disabled=b.dataset.usable!=='true';if(wired.has(b)){return;}wired.set(b,true);
+b.addEventListener('click',function(){if(b.dataset.usable!=='true'){return;}
+if(!window.confirm('Use one banked reset of '+b.dataset.account+' now? It clears the account\'s usage limits and cannot be undone.')){return;}
+b.disabled=true;save({banked_reset_request:b.dataset.account+'>'+Date.now()});});}
 function wireEditors(){
 document.querySelectorAll('section.acct').forEach(wireRename);
+document.querySelectorAll('button.banked-use').forEach(wireBanked);
 document.querySelectorAll('.olist').forEach(wireList);
 document.querySelectorAll('button.order-reset').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
 b.addEventListener('click',function(){var v={};b.dataset.orderFields.split(',').forEach(function(f){v[f]='';});save(v);});});
@@ -553,6 +574,13 @@ form.rename .why{flex-basis:100%;font-size:12px;color:var(--critical)}
 .routing-settings .rules{margin-top:12px}
 .settings-hint{font-weight:400;color:var(--muted);margin-left:8px;font-size:12px}
 .meter .when{font-size:12px;color:var(--muted)}
+.banked{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:12px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:12.5px;color:var(--ink2)}
+.banked .bcount{font-weight:600;color:var(--ink)}
+.banked .bwhy{color:var(--muted);flex-basis:100%}
+.banked .bresult{flex-basis:100%;color:var(--muted)}.banked .bresult.spent{color:var(--good)}
+.banked-use{font:inherit;font-size:12px;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:2px 12px;cursor:pointer}
+.banked-use:hover:not(:disabled){border-color:var(--accent)}.banked-use:disabled{cursor:default;opacity:.5}
+.banked-use:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .foot{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
 .foot b{color:var(--ink2);font-weight:600;font-variant-numeric:tabular-nums}
 .why{color:var(--ink2)}
@@ -642,6 +670,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{template "meter" (dict "Label" "5-hour window" "W" (width .FivePct) "L" (width .LimitPct) "At" .FiveAt "ISO" .FiveISO "In" .FiveIn "Limit" .FiveLimit "Account" .Account "Pace" .FivePace)}}
 {{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "ISO" .WeekISO "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
 
+{{$acct := .Account}}{{with .Banked}}<div class="banked" data-key="banked" data-banked-nonce="{{.Nonce}}">{{if .Available}}<span class="bcount">{{.Available}} banked reset{{if gt .Available 1}}s{{end}}{{if .Expires}} · expires {{template "time" (dict "ISO" .Expires "F" "moment" "Text" .ExpiresText)}}{{end}}</span><button type="button" class="banked-use" data-account="{{$acct}}" data-usable="{{.Usable}}"{{if not .Usable}} title="{{.Why}}"{{end}} disabled>Use</button>{{if and (not .Usable) .Why}}<span class="bwhy">{{.Why}}</span>{{end}}{{end}}{{if .Result}}<span class="bresult{{if .Spent}} spent{{end}}">{{.Result}}</span>{{end}}</div>{{end}}
 {{if or .Stopped (not .Enabled) .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if not .Enabled}}<span>Disabled</span>{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
 </section>{{end}}</div></div>{{end}}
 <details id="routing-settings" class="routing-settings"><summary>Routing settings <span class="settings-hint">Account selection and switching rules</span></summary>
