@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import localtime
 from . import policy as policy_mod
+from . import reset_watch
 
 # The plugin reads this file inside the proxy's data directory (CLIPROXY_DIR).
 STATUS_PATH = Path(os.environ.get("CLIPROXY_USAGE_STATUS") or
@@ -106,6 +107,15 @@ def _input(before: str, field: str, value: int, low: int, high: int, after: str)
             "after": after, "default": default}
 
 
+def _watch_sources(watch: dict) -> str:
+    """'Codex from a.com, b.com · Claude from c.com', the trackers checked."""
+    parts = []
+    for provider in ("codex", "claude"):
+        names = [s["name"] for s in reset_watch.sources_for(watch, provider)]
+        parts.append(f"{provider.capitalize()} from {', '.join(names) or 'no source'}")
+    return " · ".join(parts)
+
+
 def options(policy: dict) -> list[dict]:
     rules = policy["rules"]
     head, flap, watch = rules["five_hour_headroom"], rules["anti_flapping"], rules["reset_watch"]
@@ -132,7 +142,7 @@ def options(policy: dict) -> list[dict]:
          "detail": "Checks public trackers for early resets announced on X.",
          "inputs": [_input("Check Codex every", "reset_watch_codex_minutes", watch["check_minutes"].get("codex", 0), 0, 60, "min"),
                     _input("Claude every", "reset_watch_claude_minutes", watch["check_minutes"].get("claude", 0), 0, 60, "min")],
-         "note": "0 skips a provider. Sources: Plugins page → usage-routing."},
+         "note": f"{_watch_sources(watch)}. 0 skips a provider; change sources on Plugins page → usage-routing."},
         {"field": "reset_watch_spend_reserve", "label": "Spend held-back usage before a reset",
          "on": watch["spend_reserve"],
          "detail": f"When Codex or Claude announces a reset for everyone, your account limits pause until it "
