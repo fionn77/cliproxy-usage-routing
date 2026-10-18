@@ -369,7 +369,7 @@ def cmd_override(args, policy):
 def _ago(iso: str | None, now: datetime) -> str:
     if not iso:
         return "never"
-    minutes = (now - datetime.fromisoformat(iso)).total_seconds() / 60
+    minutes = max(0.0, (now - datetime.fromisoformat(iso)).total_seconds() / 60)
     return f"{minutes:.0f} min ago" if minutes < 120 else f"{minutes / 60:.1f} h ago"
 
 
