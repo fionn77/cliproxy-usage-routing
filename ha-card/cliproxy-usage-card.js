@@ -5,7 +5,7 @@
  * `sensor.cliproxy_<account>_status` carries every field as attributes.
  * Limits and order are edited on the Usage routing page; the header links there.
  * With your own order each card shows its place in the 5-hour and weekly lists,
- * otherwise its priority in the automatic order.
+ * otherwise its priority in the automatic order (none when it is the provider's only account).
  *
  *   type: custom:cliproxy-usage-card
  *   title: AI usage                      # optional
@@ -13,7 +13,7 @@
  *   link: https://...                    # optional; default the status_url the controller publishes
  *   reset_watch: false                   # optional; hide the reset watch line (sensor.cliproxy_<provider>_reset_watch)
  */
-const VERSION = "1.4.2";
+const VERSION = "1.4.3";
 const ORDER = ["claude", "codex"];
 const PACE = {
   exhausted: ["Limit reached: no allowance left until this window resets", '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>'],
@@ -87,7 +87,7 @@ function meter(label, left, reset, state, even, limit, now) {
 <div class="when">${when}</div></div>`;
 }
 
-function account(a, now) {
+function account(a, now, alone = false) {
   const status = a.state;
   const foot = status === "paused" ? `<span>Paused at limit</span><span class="why">${esc(String(a.reason || "").replace(/^limit: /, ""))}</span>${a.back_at ? `<span class="why">back ${esc(clock(a.back_at, now))}</span>` : ""}`
     : status === "used_up" ? `<span>Used up</span>${a.back_at ? `<span class="why">back ${esc(clock(a.back_at, now))}</span>` : ""}`
@@ -98,7 +98,7 @@ function account(a, now) {
 <div class="head"><div class="name"${routing ? ' title="Selected for new conversations"' : ""}>${esc(a.account)}</div><span class="rank">${
     a.five_place && a.week_place
       ? `<span title="Place in your 5-hour order">5h <b>${esc(a.five_place)}</b></span><span title="Place in your weekly order (breaks 5-hour ties)">Week <b>${esc(a.week_place)}</b></span>`
-      : a.position ? `Priority <b>${esc(a.position)}</b>` : ""}</span></div>
+      : a.position && !alone ? `Priority <b>${esc(a.position)}</b>` : ""}</span></div>
 ${meter("5-hour window", num(a.five_left), a.five_reset, a.five_pace_state, num(a.five_even), num(a.five_limit), now)}
 ${meter("Weekly", num(a.week_left), a.week_reset, a.week_pace_state, num(a.week_even), num(a.week_limit), now)}
 ${foot ? `<div class="foot">${foot}</div>` : ""}</section>`;
@@ -220,7 +220,7 @@ class CliproxyUsageCard extends HTMLElement {
       const line = watch && ["announced", "down"].includes(watch.state) && this.config.reset_watch !== false
         ? watchLine({ ...watch.attributes, state: watch.state }, now) : "";
       return `<div class="prov" data-provider="${esc(p)}"><div class="ph"><b>${esc(cap(p))}</b>${note}</div>
-${line}<div class="accts">${rows.map((a) => account(a, now)).join("")}</div></div>`;
+${line}<div class="accts">${rows.map((a) => account(a, now, rows.length === 1)).join("")}</div></div>`;
     }).join("");
     const link = this.config.link || this.accounts().map((a) => a.attributes.status_url).find(Boolean);
     this.shadowRoot.innerHTML = `<style>${STYLE}
