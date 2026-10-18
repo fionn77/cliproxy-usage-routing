@@ -4,6 +4,8 @@
  * sensors published by usage_controller/home_assistant.py: each account's
  * `sensor.cliproxy_<account>_status` carries every field as attributes.
  * Limits and order are edited on the Usage routing page; the header links there.
+ * With your own order each card shows its place in the 5-hour and weekly lists,
+ * otherwise its priority in the automatic order.
  *
  *   type: custom:cliproxy-usage-card
  *   title: AI usage                      # optional
@@ -11,7 +13,7 @@
  *   link: https://...                    # optional; default the status_url the controller publishes
  *   reset_watch: false                   # optional; hide the reset watch line (sensor.cliproxy_<provider>_reset_watch)
  */
-const VERSION = "1.4.1";
+const VERSION = "1.4.2";
 const ORDER = ["claude", "codex"];
 const PACE = {
   exhausted: ["Limit reached: no allowance left until this window resets", '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>'],
@@ -94,7 +96,9 @@ function account(a, now) {
   const routing = a.routing === true;
   return `<section class="acct${routing ? " pref" : ""}${status === "off" || status === "paused" ? " disabled" : ""}">
 <div class="head"><div class="name"${routing ? ' title="Selected for new conversations"' : ""}>${esc(a.account)}</div><span class="rank">${
-    a.position ? `Priority <b>${esc(a.position)}</b>` : ""}</span></div>
+    a.five_place && a.week_place
+      ? `<span title="Place in your 5-hour order">5h <b>${esc(a.five_place)}</b></span><span title="Place in your weekly order (breaks 5-hour ties)">Week <b>${esc(a.week_place)}</b></span>`
+      : a.position ? `Priority <b>${esc(a.position)}</b>` : ""}</span></div>
 ${meter("5-hour window", num(a.five_left), a.five_reset, a.five_pace_state, num(a.five_even), num(a.five_limit), now)}
 ${meter("Weekly", num(a.week_left), a.week_reset, a.week_pace_state, num(a.week_even), num(a.week_limit), now)}
 ${foot ? `<div class="foot">${foot}</div>` : ""}</section>`;
@@ -134,6 +138,7 @@ ha-card{padding:16px 16px 18px;font-size:14px;line-height:1.45}
 .name{font-weight:650;font-size:15px;color:var(--ink)}
 .rank{color:var(--muted);font-size:12px;white-space:nowrap}
 .rank b{font-size:13px;font-weight:650}
+.rank span+span{margin-left:10px}
 .meter{margin:12px 0 0}
 .row{display:flex;justify-content:space-between;align-items:baseline;font-size:12.5px;color:var(--muted)}
 .balance{display:inline-flex;align-items:center;gap:8px}

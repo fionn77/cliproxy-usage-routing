@@ -275,3 +275,11 @@ class Publishing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Places(unittest.TestCase):
+    def test_places_pass_through(self):
+        status = {"providers": [{"name": "claude", "accounts": [
+            {"account": "claude-gmail", "stopped": False, "enabled": True, "class": "ok", "five_place": 1, "week_place": 2}]}]}
+        a = ha.model(status)["claude"]["accounts"]["claude-gmail"]
+        self.assertEqual((a["five_place"], a["week_place"]), (1, 2))

@@ -367,6 +367,15 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
         if accounts and all(a["stopped"] or not a["enabled"] for a in accounts) \
                 and any(a["stopped"] for a in accounts):
             summary = "every account is at its limit or off: requests stop until a window resets"
+        # Each account's place in your two orders (Home Assistant card); unlisted
+        # accounts share the last place, as in the lists.
+        orders = order_lists(policy, provider, [a for a in accounts if a["account"] in policy["aliases"]])
+        for item in accounts:
+            item["five_place"] = item["week_place"] = None
+            if manual:
+                for key, order in (("five_place", orders[0]), ("week_place", orders[1])):
+                    item[key] = next((i + 1 for i, tier in enumerate(order["tiers"])
+                                      if any(c["account"] == item["account"] for c in tier)), None)
         providers.append({"name": provider, "preferred": names.get(decision["preferred"], "-") or "-",
                           "summary": summary, "accounts": accounts,
                           "first_choice_field": f"first_choice_{provider}",
@@ -374,7 +383,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                           "weekly_choice_field": f"weekly_choice_{provider}",
                           "manual_order": manual,
                           "reset_watch": watch_view(report.get("reset_watch", {}).get(provider), now),
-                          "orders": order_lists(policy, provider, [a for a in accounts if a["account"] in policy["aliases"]]),
+                          "orders": orders,
                           "choices": [r["account"] for r in rows if r["account"] in policy["aliases"]]})
     return {
         "at": report["at"],

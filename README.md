@@ -440,6 +440,9 @@ is a minimal stdlib MQTT 3.1.1 client.
   Assistant and compare the printed SHA-256), then add the Lovelace module
   resource `/local/cliproxy-usage-card.js?v=<sha prefix>`; bump `v` after each
   reinstall.
+- **Card places:** with your own order each account shows its place in the
+  5-hour and weekly lists ("5h 1 · Week 2", read-only); with the automatic
+  order its priority.
 - **Phone widget:** `usage_controller/widget_image.py` (Pillow) draws compact
   cards as `image.cliproxy_usage_cards`; add it with the Companion app's
   Picture widget. Text alternative: a Template widget with

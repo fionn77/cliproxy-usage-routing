@@ -147,6 +147,8 @@ def model(status: dict) -> dict:
                 "banked_expires": minute((a.get("banked") or {}).get("expires") or None),
                 "banked_soon": _expires_soon(a.get("banked"), status.get("at")),
                 "provider": p["name"], "account": a["account"], "position": a.get("position"),
+                # Places in your 5-hour and weekly orders (None: automatic order).
+                "five_place": a.get("five_place"), "week_place": a.get("week_place"),
                 **({"status_url": STATUS_URL} if STATUS_URL else {}),
             }
         usable = [n for n, a in accounts.items() if a["status"] in ("available", "cooling")]

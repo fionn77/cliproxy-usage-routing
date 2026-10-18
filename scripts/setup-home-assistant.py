@@ -119,6 +119,10 @@ def automation(service):
                 "group": "cliproxy-usage",
                 "channel": "{{ trigger.payload_json.channel }}",
                 "importance": "{{ trigger.payload_json.importance }}",
+                # Deliver at once: without these Android holds the message
+                # while the phone is idle (the Companion app's docs).
+                "priority": "high",
+                "ttl": 0,
                 "notification_icon": "mdi:gauge",
                 **({"clickAction": STATUS_URL} if STATUS_URL else {}),
             },
