@@ -133,9 +133,10 @@ def options(policy: dict) -> list[dict]:
          "inputs": [_input("Check Codex every", "reset_watch_codex_minutes", watch["check_minutes"].get("codex", 0), 0, 60, "min"),
                     _input("Claude every", "reset_watch_claude_minutes", watch["check_minutes"].get("claude", 0), 0, 60, "min")],
          "note": "0 skips a provider. Sources: Plugins page → usage-routing."},
-        {"field": "reset_watch_spend_reserve", "label": "Use reserve before resets", "on": watch["spend_reserve"],
-         "detail": f"While a reset is announced, account limits pause until it lands "
-                   f"(at most {watch['announcement_hours']:g} h)."},
+        {"field": "reset_watch_spend_reserve", "label": "Spend held-back usage before a reset",
+         "on": watch["spend_reserve"],
+         "detail": f"When Codex or Claude announces a reset for everyone, your account limits pause until it "
+                   f"lands (at most {watch['announcement_hours']:g} h), so the usage they hold back isn't wasted."},
     ]
 
 
