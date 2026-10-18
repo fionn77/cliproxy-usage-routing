@@ -20,6 +20,14 @@ setting() {  # setting NAME DEFAULT: environment, else settings file, else defau
     printf '%s' "${value:-$2}"
 }
 CLIPROXY_DIR=$(setting CLIPROXY_DIR /srv/docker/cliproxy)
+# Times: the page shows each viewer's own zone; the CLI, journal and phone
+# notifications use CLIPROXY_TIMEZONE, else TZ, else the system's zone, else UTC.
+ZONE=$(CLIPROXY_TIMEZONE=$(setting CLIPROXY_TIMEZONE '') python3 -I -c \
+    'import sys; sys.path.insert(0, sys.argv[1]); from usage_controller import localtime; print(localtime.LOCAL.key)' "$ROOT")
+echo "time zone: $ZONE (detected; the Usage routing page uses each viewer's browser zone)"
+if [ "$ZONE" = UTC ]; then
+    echo "note: if you are not on UTC, set CLIPROXY_TIMEZONE (e.g. Europe/Berlin) in $SETTINGS" >&2
+fi
 [ -d "$CLIPROXY_DIR" ] || { echo "CLIPROXY_DIR $CLIPROXY_DIR does not exist; set it in $SETTINGS" >&2; exit 1; }
 
 if [ -x "$ROOT/local/install-hook.sh" ]; then

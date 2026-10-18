@@ -12,8 +12,9 @@ import json
 import re
 import os
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import localtime
 from . import policy as policy_mod
@@ -107,7 +108,7 @@ def _input(before: str, field: str, value: int, low: int, high: int, after: str)
 
 def options(policy: dict) -> list[dict]:
     rules = policy["rules"]
-    head, flap = rules["five_hour_headroom"], rules["anti_flapping"]
+    head, flap, watch = rules["five_hour_headroom"], rules["anti_flapping"], rules["reset_watch"]
     return [
         {"field": "controller", "label": "Controller", "on": policy["enabled"],
          "detail": "Polls usage at the selected interval; applies saved limits immediately."},
@@ -127,6 +128,14 @@ def options(policy: dict) -> list[dict]:
          "note": "Automatic order only."},
         {"field": "reset_overrides", "label": "Reset overrides", "on": rules["reset_overrides"]["enabled"],
          "detail": f"{len(policy['overrides'])} announced reset time(s) entered."},
+        {"field": "reset_watch", "label": "Reset watch", "on": watch["enabled"],
+         "detail": "Checks public trackers for early resets announced on X.",
+         "inputs": [_input("Check Codex every", "reset_watch_codex_minutes", watch["check_minutes"].get("codex", 0), 0, 60, "min"),
+                    _input("Claude every", "reset_watch_claude_minutes", watch["check_minutes"].get("claude", 0), 0, 60, "min")],
+         "note": "0 skips a provider. Sources: Plugins page → usage-routing."},
+        {"field": "reset_watch_spend_reserve", "label": "Use reserve before resets", "on": watch["spend_reserve"],
+         "detail": f"While a reset is announced, account limits pause until it lands "
+                   f"(at most {watch['announcement_hours']:g} h)."},
     ]
 
 
@@ -206,6 +215,83 @@ def order_lists(policy: dict, provider: str, cards: list[dict]) -> list[dict]:
     return out
 
 
+def _moment(iso: str | None, now: datetime) -> str:
+    """"16:21" today, "Fri 16:21" within a week, else "10 Oct"."""
+    if not iso:
+        return ""
+    at = datetime.fromisoformat(iso).astimezone(LOCAL)
+    today = now.astimezone(LOCAL)
+    if at.date() == today.date():
+        return f"{at:%H:%M}"
+    return f"{at:%a %H:%M}" if abs((today - at).days) < 6 else f"{at.day} {at:%b}"
+
+
+def _there(iso: str, zone: str | None) -> str:
+    """The same moment where the announcer is: "00:00 in San Francisco"."""
+    try:
+        tz = ZoneInfo(zone or "America/Los_Angeles")
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = ZoneInfo("America/Los_Angeles")
+    place = (zone or "America/Los_Angeles").rsplit("/", 1)[-1].replace("_", " ")
+    place = "San Francisco" if place == "Los Angeles" else place
+    return f"{datetime.fromisoformat(iso).astimezone(tz):%H:%M} in {place}"
+
+
+def _ago(iso: str | None, now: datetime) -> str:
+    if not iso:
+        return "never"
+    minutes = max(0, (now - datetime.fromisoformat(iso)).total_seconds() / 60)
+    if minutes < 1.5:
+        return "just now"
+    return f"{minutes:.0f} min ago" if minutes < 90 else f"{minutes / 60:.0f} h ago" if minutes < 2880 \
+        else f"{minutes / 1440:.0f} days ago"
+
+
+def watch_view(w: dict | None, now: datetime) -> dict | None:
+    """A provider's reset watch line for the page, or None when it is off.
+
+    Times come as ISO (`at`, `expected`, `banked_at`) for the page to show in
+    the viewer's zone, with server-zone text (`*_text`) as the fallback."""
+    if not w or not w.get("enabled"):
+        return None
+    pending, last, banked = w.get("pending"), w.get("latest_reset"), w.get("latest_banked")
+    sources = []
+    for src in w["sources"]:
+        state = "ok" if src["ok"] else "down" if src["down"] else "failing" if src["error"] else "waiting"
+        title = (src["error"] or "") if state != "ok" else f"answered {_ago(src['ok_at'], now)}" + (
+            f"; its own data from {_ago(src['fresh_at'], now)}" if src.get("fresh_at") else "")
+        if state != "ok" and src.get("ok_at"):
+            title += f"; last answered {_ago(src['ok_at'], now)}"
+        sources.append({"name": src["name"], "state": state, "title": title or "not checked yet"})
+
+    def fresh_news(event):
+        # First seen after the sources were seeded, and recently: worth a notification.
+        return bool(event and event.get("news") and event.get("first_seen")
+                    and now - datetime.fromisoformat(event["first_seen"]) <= timedelta(hours=6))
+
+    shown = pending or last
+    expected = (pending or {}).get("expected_by") or ""
+    view = {"state": "announced" if pending else "down" if w.get("down") else "quiet",
+            "label": "Reset announced" if pending else "Last reset" if last else "No reset recorded yet",
+            "at": shown["at"] if shown else "", "at_text": _moment(shown["at"], now) if shown else "",
+            "text": shown["text"] if shown else "", "url": (shown or {}).get("url") or "",
+            "effect": ("Limits paused until it lands" if w.get("pause_limits") else "Limits unchanged") if pending else "",
+            "expected": expected, "expected_text": _moment(expected, now) if expected else "",
+            "there": _there(expected, w.get("announcer_timezone")) if expected else "",
+            "warning": "No source has answered for over an hour." if w.get("down") else "",
+            "sources": sources,
+            "checked": f"checked {_ago(w.get('checked_at'), now)}" if w.get("checked_at") else "not checked yet",
+            # For Home Assistant notifications.
+            "down": bool(w.get("down")), "pause_limits": bool(w.get("pause_limits")),
+            "pending_key": pending["key"] if pending else "", "pending_text": pending["text"] if pending else "",
+            "expected_by": expected,
+            "reset_key": last["key"] if fresh_news(last) else "", "reset_text": last["text"] if last else "",
+            "banked_key": banked["key"] if fresh_news(banked) else "", "banked_text": banked["text"] if banked else ""}
+    if banked and now - datetime.fromisoformat(banked["at"]) <= timedelta(days=7):
+        view.update(banked_at=banked["at"], banked_at_text=_moment(banked["at"], now), banked_url=banked.get("url") or "")
+    return view
+
+
 def build(report: dict, policy: dict, settings_source: str) -> dict:
     now = datetime.fromisoformat(report["at"])
     names = {row["name"]: display_name(row) for row in report["accounts"]}
@@ -270,6 +356,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                           "first_choice": policy.get("first_choice", {}).get(provider, ""),
                           "weekly_choice_field": f"weekly_choice_{provider}",
                           "manual_order": manual,
+                          "reset_watch": watch_view(report.get("reset_watch", {}).get(provider), now),
                           "orders": order_lists(policy, provider, [a for a in accounts if a["account"] in policy["aliases"]]),
                           "choices": [r["account"] for r in rows if r["account"] in policy["aliases"]]})
     return {

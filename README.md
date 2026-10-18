@@ -35,7 +35,8 @@ loopback, and the management key.
    CLIPROXY_DIR=/srv/docker/cliproxy            # the proxy's data directory (holds config.yaml)
    # CLIPROXY_MANAGEMENT_URL=http://127.0.0.1:8317/v0/management
    # CLIPROXY_DEFER_UNITS=my-updater.service    # system units that restart the proxy; runs wait for them
-   # CLIPROXY_TIMEZONE=Europe/Berlin            # default: the system time zone
+   # CLIPROXY_TIMEZONE=Europe/Berlin            # CLI, journal, notifications; default: TZ, else the system zone
+                                                # (the Usage routing page uses each viewer's browser zone)
    # CLIPROXY_STATUS_URL=https://...            # the Usage routing page as your phone reaches it (Home Assistant links)
    # CLIPROXY_MQTT_HOST=192.0.2.10              # Home Assistant's MQTT broker; enables the mirror
    # CLIPROXY_MQTT_USER=cliproxy-usage
@@ -166,6 +167,64 @@ points are not drawn. The fill below an enabled limit (the reserve the
 account cannot use) is faded and follows the limit line while it is dragged.
 Hovering over or tapping a bar explains the part under the pointer.
 
+## Reset watch: early resets announced on X
+
+Providers sometimes reset every subscriber's usage early and say so on X
+(Codex: its lead, @thsottiaux; Claude: @ClaudeDevs and team members). Reading
+X needs its paid API, so `usage_controller/reset_watch.py` reads free
+community trackers that follow those accounts. It is **off** by default
+(`enable reset-watch`): it sends requests to third-party sites.
+
+- **Sources** per provider (`reset_sources_<provider>` on the Plugins page,
+  `rules.reset_watch.sources` in the policy): built-in names or any URL,
+  comma-separated, main source first. Every listed source is checked, every
+  `reset_watch_<provider>_minutes` (Codex 2, Claude 10; 0 skips), from the
+  15-second timer run, outside the settings lock, in parallel, with a
+  10-second timeout. Posts from all sources merge by X post id.
+
+  | Name | Provider | What it reads |
+  |---|---|---|
+  | `codex-reset.com` | Codex | Tibo's timeline, re-read from X every minute and classified; announcements carry their expected window |
+  | `codex-resets.com` | Codex | `/api/v1/status`: latest reset and a scheduled one |
+  | `clauderesets.com` | Claude | `/api/v1/status`, curated from seven Anthropic accounts; announced resets, affected plans |
+  | `claude-reset.com` | Claude | same API as codex-resets.com |
+  | `limitreset.net` | either | `/api/v1/<provider>/events` (Codex data from codex-resets.com) |
+  | `agentresets.com` | either | `/<provider>/feed.xml` |
+
+- **Any other tracker:** paste its URL. A JSON response is matched to a
+  known format by its shape; RSS, Atom and JSON Feed are read with keyword
+  rules on each title (`FEED_RULES`). For a new JSON layout add a format to
+  `rules.reset_watch.formats` and a named entry to `rules.reset_watch.catalog`
+  in the policy file: a format lists where events sit (`"events[]"`), which
+  field values make each kind (`reset`, `announced`, `banked`) and which
+  fields hold the time, text, link and expected time (see `FORMATS`). Try a
+  source first with `cliproxy-usage resets test URL [PROVIDER]`.
+- **Times.** Trackers give UTC; the page shows the viewer's own zone (from
+  the browser) with the announcer's beside it. An announcement
+  without an expected time gets one from its words, read in
+  `announcer_timezone` (San Francisco): "within 2 hours" is two hours after
+  the post, "today"/"by EOD PST" midnight there that day, "tomorrow" the next.
+- **Banked resets never act.** A reset you apply yourself (banked, "save for
+  later") is reported and notified only; it never pauses limits. Use it when
+  you choose, in the provider's usage settings.
+- **What it does.** An announced reset is *pending* until the provider's own
+  usage drops early (a reading 5+ points lower well before its window's
+  reset: the reset landed), a tracker reports the reset, its expected time
+  passes by 2 hours, or `announcement_hours` (24) pass. While pending, **Use
+  reserve before resets** (`reset_watch_spend_reserve`, on) pauses that
+  provider's account limits, so allowance the reset would wipe is used first;
+  held accounts resume. A newly reported reset triggers a live usage check.
+  Home Assistant notifies on an announcement, a reset, a banked reset (apply
+  it yourself) and when no source of a provider has answered for an hour.
+- **The page** shows a line per provider: the pending announcement or the
+  last reset (linked to the post), a banked reset from the last week, and a
+  dot per source (green answering, amber failing, red down for an hour; hover
+  for details).
+- **Trust.** The trackers are hobby sites. A post's scope (all users, one
+  plan) is shown but not checked against your plan. A source's first answer
+  only seeds history, so old posts never notify. State: `reset-watch.json`
+  next to the controller state (public posts and source health only).
+
 ## The dashboard plugin
 
 `plugin/usage-routing` declares no scheduler, executor or request hook. It
@@ -179,7 +238,9 @@ provides:
   Fields: `controller`, `limit_<alias>_five_hour[_pct]`,
   `limit_<alias>_weekly[_pct]` per account (alias with `_` for `-`),
   `expiring_weekly_first`, `five_hour_headroom` and its settings,
-  `anti_flapping` and its settings, `reset_overrides`,
+  `anti_flapping` and its settings, `reset_overrides`, `reset_watch`,
+  `reset_watch_spend_reserve`, `reset_watch_<provider>_minutes`,
+  `reset_sources_<provider>`,
   `usage_refresh_seconds` (0/15/30/60/120/300), `first_choice_<provider>`, `weekly_choice_<provider>`,
   and the internal `usage_refresh_request` and `rename_account`
   (`dashboard_fields()` in `usage_controller/policy.py`). Invalid values are
@@ -260,6 +321,7 @@ All live in one policy file, `~/.config/cliproxy-usage/policy.json`
 | `five-hour-headroom` | on | Avoid accounts with < `min_remaining_pct` (30) % of the 5-hour window left, unless it resets within `reset_grace_minutes` (15). |
 | `anti-flapping` | on | Switch preferred account only on a `margin_pct` (25) % better score and at most every `min_interval_minutes` (60). |
 | `reset-overrides` | **off** | Entries "account X actually resets at T" (five_hour or weekly) replace the reported reset time while T is in the future and earlier than reported. |
+| `reset-watch` | **off** | Check public trackers for early resets announced on X; `spend_reserve` (on) pauses account limits while one is pending. See "Reset watch". |
 
 Window limits are **off** for every account by default, at 15 %.
 
@@ -294,6 +356,11 @@ cliproxy-usage set weekly_choice.claude claude-gmail=claude-work   # shared plac
 cliproxy-usage set first_choice.claude '""'         # no 5-hour order
 cliproxy-usage override add claude-work weekly 2026-10-16T09:00 announced early reset
 cliproxy-usage override list | remove N | prune
+cliproxy-usage enable reset-watch
+cliproxy-usage set reset-watch.sources.codex "codex-reset.com, codex-resets.com"
+cliproxy-usage resets              # sources, pending announcement, last reset
+cliproxy-usage resets check        # check every source now
+cliproxy-usage resets test https://example.org/feed.xml claude   # how a source would be read
 cliproxy-usage rename claude-gmail claude-home
 cliproxy-usage policy              # effective policy
 ```
@@ -371,7 +438,9 @@ MQTT devices in Home Assistant, the automation and the broker login.
   settings commit during slow network calls; each commit re-reads the latest
   settings. Runs wait while a unit in `CLIPROXY_DEFER_UNITS` is active and
   skip when the proxy is unreachable. A run takes seconds; the service
-  timeout is 150 seconds.
+  timeout is 150 seconds. With the reset watch on, a run first checks the
+  due tracker sources (at most 10 seconds, in parallel; state in
+  `reset-watch.json`, its own lock).
 - Journal: `journalctl --user -u cliproxy-usage` (aliases only).
 
 ## Stop or roll back

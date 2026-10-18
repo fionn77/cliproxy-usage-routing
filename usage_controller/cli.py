@@ -9,13 +9,14 @@ from datetime import datetime, timezone
 from . import controller
 from . import localtime
 from . import policy as policy_mod
-from . import naming, status_page
+from . import naming, reset_watch, status_page
 from .mgmt import Management, ManagementError
 
 LOCAL = localtime.LOCAL
 # Commands that talk to the proxy; the switches live in its config
 # (Plugins page → usage-routing), so enable/disable/set need it too.
-NEEDS_KEY = {"status", "run", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename"}
+NEEDS_KEY = {"status", "run", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename",
+             "resets"}
 
 
 def _when(iso: str | None, now: datetime) -> str:
@@ -203,11 +204,17 @@ def run_cycle(args, policy, source):
             print("another usage poll is active; skipped")
             return None, policy, source
         now = controller.now_utc()
+        # A newly reported reset asks for live usage now, so the page and the
+        # limits catch up without waiting for the next poll.
+        found = reset_watch.run_due(policy, now)
+        for provider, keys in found.items():
+            print(f"reset watch: {provider}: {len(keys)} new post(s)")
+        reset_now = any(key.startswith("reset:") for keys in found.values() for key in keys)
         state = controller.load_state()
-        if args.scheduled and not controller.poll_due(policy, state, now):
+        if args.scheduled and not reset_now and not controller.poll_due(policy, state, now):
             return commit()
         api = Management(timeout=policy["fetch"]["timeout_seconds"])
-        manual = policy["usage_refresh_request"] != state.get("usage_refresh_request", 0)
+        manual = reset_now or policy["usage_refresh_request"] != state.get("usage_refresh_request", 0)
         accounts, notes = controller.collect(api, policy, state, now, record=True, manual=manual)
         observations = {a.name: (a.usage, notes.get(a.name)) for a in accounts}
         state["usage_checked_at"] = now.isoformat()
@@ -359,6 +366,64 @@ def cmd_override(args, policy):
         print(f"  [{index}] {item['account']} {item['window']} resets at {item['resets_at']} {item.get('note', '')}")
 
 
+def _ago(iso: str | None, now: datetime) -> str:
+    if not iso:
+        return "never"
+    minutes = (now - datetime.fromisoformat(iso)).total_seconds() / 60
+    return f"{minutes:.0f} min ago" if minutes < 120 else f"{minutes / 60:.1f} h ago"
+
+
+def _event_line(event: dict | None, now: datetime) -> str:
+    if not event:
+        return "none recorded"
+    at = datetime.fromisoformat(event["at"]).astimezone(LOCAL)
+    return f"{at:%a %d %b %H:%M} \"{event['text']}\" {event['url']}".rstrip()
+
+
+def cmd_resets(args, policy):
+    """Reset watch: sources, announcements; `check` checks now, `test URL` tries a source."""
+    cfg = policy["rules"]["reset_watch"]
+    now = controller.now_utc()
+    if args.action == "test":
+        if not args.rest:
+            sys.exit("usage: resets test URL|NAME [PROVIDER]")
+        provider = args.rest[1] if len(args.rest) > 1 else "codex"
+        source = reset_watch.resolve(cfg, provider, args.rest[0])
+        if source.get("error"):
+            sys.exit(source["error"])
+        try:
+            events, fresh, fmt = reset_watch.parse(reset_watch.fetch(source["url"], cfg["timeout_seconds"]), source, cfg)
+        except reset_watch.SourceError as exc:
+            sys.exit(f"{source['url']}: {exc}")
+        print(f"{source['url']}\n  format {fmt}; {len(events)} post(s); own refresh {fresh or 'not published'}")
+        for event in sorted(events, key=lambda e: e.get("at") or "", reverse=True)[:10]:
+            expected = f" (expected by {event['expected_by']})" if event.get("expected_by") else ""
+            print(f"  {event['kind']:<9} {event.get('at')}{expected} {str(event.get('text') or '')[:70]!r}")
+        return
+    if not cfg["enabled"]:
+        print("reset watch is off (turn on: cliproxy-usage enable reset-watch)")
+    if args.action == "check":
+        found = reset_watch.run_due(policy, now, force=True)
+        print("checked every source" + (f"; new: {found}" if found else ""))
+    state = reset_watch.load_state()
+    summary = reset_watch.summarize(policy, state, controller.load_state().get("reset_landed", {}), now)
+    for provider, w in summary.items():
+        minutes = cfg["check_minutes"].get(provider, 0)
+        print(f"\n{provider}: checked every {minutes} min" if minutes else f"\n{provider}: not watched")
+        for src in w["sources"]:
+            mark = "ok" if src["ok"] else ("DOWN" if src["down"] else "failing" if src["error"] else "waiting")
+            detail = f"answered {_ago(src['ok_at'], now)}" + (f", its data from {_ago(src['fresh_at'], now)}"
+                                                                if src["fresh_at"] else "")
+            print(f"  {mark:<8}{src['name']:<22}{detail}{'; ' + src['error'] if src['error'] else ''}")
+        if w["pending"]:
+            print(f"  announced: {_event_line(w['pending'], now)}")
+            print(f"    limits {'paused' if w['pause_limits'] else 'unchanged'} until it lands"
+                  f" (at the latest {datetime.fromisoformat(w['pause_until']).astimezone(LOCAL):%a %H:%M})")
+        print(f"  last reset: {_event_line(w['latest_reset'], now)}")
+        if w["latest_banked"]:
+            print(f"  last banked reset: {_event_line(w['latest_banked'], now)}")
+
+
 def cmd_reset_priorities(args, policy):
     api = Management()
     for auth_file in api.auth_files():
@@ -395,6 +460,9 @@ def build_parser():
     sub.add_parser("policy", help="print the effective policy")
     p = sub.add_parser("override", help="reset overrides: list | add ACCOUNT WINDOW TIME [NOTE] | remove N | prune")
     p.add_argument("action", choices=["list", "add", "remove", "prune"])
+    p.add_argument("rest", nargs="*")
+    p = sub.add_parser("resets", help="reset watch: show | check (now) | test URL|NAME [PROVIDER]")
+    p.add_argument("action", nargs="?", default="show", choices=["show", "check", "test"])
     p.add_argument("rest", nargs="*")
     sub.add_parser("reset-priorities", help="set every managed account back to priority 0 (plain round-robin)")
     p = sub.add_parser("rename", help="rename an account everywhere, e.g. `rename codex-outlook codex-free`")
@@ -447,6 +515,8 @@ def main(argv=None):
             print(json.dumps(policy, indent=2))
         elif args.command == "override":
             cmd_override(args, policy)
+        elif args.command == "resets":
+            cmd_resets(args, policy)
         elif args.command == "reset-priorities":
             cmd_reset_priorities(args, policy)
         elif args.command == "dashboard-init":

@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import localtime
 from . import policy as policy_mod
+from . import reset_watch
 from . import usage as usage_mod
 from .mgmt import Management, ManagementError
 from .scoring import Account, Usage, decide, over_limit
@@ -221,18 +222,22 @@ def collect(api: Management, policy: dict, state: dict, now: datetime, record: b
 
 
 def enforce_limits(api: Management, accounts: list, policy: dict, state: dict,
-                   now: datetime, dry_run: bool) -> tuple[list, list]:
+                   now: datetime, dry_run: bool, paused: dict | None = None) -> tuple[list, list]:
     """Disable accounts below their limit and re-enable held ones that recovered.
 
     Updates each Account in place so the ranking that follows sees the result.
-    With the controller switched off it only releases the accounts it holds."""
+    With the controller switched off it only releases the accounts it holds.
+    `paused` ({provider: reason}) suspends a provider's limits, e.g. while an
+    early reset is announced (reset_watch spend_reserve)."""
     stopped = state.setdefault("stopped", {})
     actions, errors = [], []
     for account in accounts:
         if account.disabled and not account.held:
             continue                     # disabled by hand
         limit = policy_mod.limit_for(policy, account.alias) if policy.get("enabled", True) else None
-        if limit is None:
+        if limit is not None and account.provider in (paused or {}):
+            below, reason, until = False, paused[account.provider], None
+        elif limit is None:
             below, reason, until = False, "limit off", None
         else:
             below, reason, until = over_limit(account, limit, policy, now)
@@ -312,6 +317,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
     now = now or now_utc()
     state = load_state()
     seen = {name: _left(u) for name, u in state.get("usage_cache", {}).items()}
+    old_cache = dict(state.get("usage_cache", {}))
     if poll_state is not None:
         state["fetch"] = poll_state.get("fetch", {})
         state["usage_cache"] = {**state.get("usage_cache", {}), **poll_state.get("usage_cache", {})}
@@ -323,7 +329,15 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
     if not cached_only and observations is None:
         state["usage_checked_at"] = now.isoformat()
         state["usage_refresh_request"] = policy["usage_refresh_request"]
-    limit_actions, errors = enforce_limits(api, accounts, policy, state, now, dry_run)
+    watch = {}
+    if policy["rules"]["reset_watch"].get("enabled"):
+        landed_at = state.setdefault("reset_landed", {})
+        for provider in reset_watch.landed(old_cache, accounts, now):
+            if not dry_run:
+                landed_at[provider] = now.isoformat()
+        watch = reset_watch.summarize(policy, reset_watch.load_state(), landed_at, now)
+    paused = {p: "limit paused: a reset is announced" for p, w in watch.items() if w["pause_limits"]}
+    limit_actions, errors = enforce_limits(api, accounts, policy, state, now, dry_run, paused)
     providers_state = state.setdefault("providers", {})
     decisions, writes = {}, {}
     for provider in policy["providers"]:
@@ -360,6 +374,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
                            and over_limit(a, limit, policy, now)[0] is None],
         "errors": errors,
         "accounts": rows,
+        "reset_watch": watch,
         # Changed readings, so a late stop can be traced in the journal afterwards.
         "usage_changes": [f"{a.alias or a.name} 5h {left[0]}% left, week {left[1]}% left ({a.usage.source})"
                           for a in accounts if a.usage and (left := _left(a.usage)) != seen.get(a.name)],

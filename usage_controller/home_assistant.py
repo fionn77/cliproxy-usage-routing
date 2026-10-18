@@ -11,8 +11,9 @@ never the proxy, so a broken Home Assistant link cannot affect routing.
   `expire_after` turns the sensors unavailable once the controller stops.
 - Transitions worth a phone notification go to EVENT_TOPIC (QoS 1, not
   retained): an account paused at its limit or used up, an account back, and
-  a provider with no usable account left or usable again. A Home Assistant
-  automation forwards them to the Companion app.
+  a provider with no usable account left or usable again, and reset watch
+  news (an announced, reported or banked reset; trackers down or back). A
+  Home Assistant automation forwards them to the Companion app.
 
 State (~/.local/state/cliproxy-usage/home-assistant.json) keeps what was sent
 and the last snapshot events are compared with; it holds no credentials.
@@ -40,6 +41,9 @@ IMAGE_REFRESH = 1800     # re-render unchanged cards so "as of" stays roughly cu
 EXPIRE = 3600            # sensors go unavailable after an hour without data
 FAIL_AFTER = 1800        # exit non-zero once publishing has failed this long
 STATUSES = ["available", "cooling", "paused", "used_up", "off"]
+# Reset watch fields (status_page.watch_view) that notifications compare.
+RESET_KEYS = ("pending_key", "pending_text", "expected_by", "pause_limits", "reset_key", "reset_text",
+              "banked_key", "banked_text", "down")
 BLOCKED = {"paused", "used_up"}
 # The Usage routing page as reachable from the phone (optional): the card's
 # header link and the notification tap target.
@@ -151,6 +155,7 @@ def model(status: dict) -> dict:
             "next_back_account": backs[0][1] if backs else None,
             "summary": summary(accounts),
             "checked": status.get("usage_checked_at"),
+            "reset_watch": {k: (p.get("reset_watch") or {}).get(k) for k in RESET_KEYS} if p.get("reset_watch") else None,
         }
     return providers
 
@@ -248,6 +253,31 @@ def _event(kind: str, title: str, message: str, tag: str, high: bool = False, **
             "channel": "CLIProxy alerts" if high else "CLIProxy usage", **extra}
 
 
+def reset_events(provider: str, now: datetime, new: dict | None, old: dict | None) -> list[dict]:
+    """Reset watch news: an announcement, a reset, a banked reset, sources down or back."""
+    new, old, out = new or {}, old or {}, []
+    label, tag = provider.capitalize(), f"cliproxy-reset-{slug(provider)}"
+    if new.get("pending_key") and new["pending_key"] != old.get("pending_key"):
+        expected = f" Expected by {local_time(new['expected_by'], now)}." if new.get("expected_by") else ""
+        effect = " Account limits are paused until it lands." if new.get("pause_limits") else ""
+        out.append(_event("reset_announced", f"{label} reset announced", f"“{new['pending_text']}”.{expected}{effect}",
+                          tag, high=True, provider=provider))
+    if new.get("reset_key") and new["reset_key"] != old.get("reset_key"):
+        out.append(_event("reset_reported", f"{label} usage reset", f"“{new['reset_text']}”", tag, provider=provider))
+    if new.get("banked_key") and new["banked_key"] != old.get("banked_key"):
+        out.append(_event("reset_banked", f"{label} banked reset available", f"“{new['banked_text']}” Nothing "
+                          "changes until you apply it in the provider's usage settings; apply it when you want it.",
+                          tag, provider=provider))
+    if new.get("down") and not old.get("down"):
+        out.append(_event("reset_watch_down", f"{label} reset watch: no source answering",
+                          "No tracker has answered for over an hour; see the Usage routing page.", tag,
+                          provider=provider))
+    elif old.get("down") and new and not new.get("down"):
+        out.append(_event("reset_watch_up", f"{label} reset watch working again", "A tracker answers again.", tag,
+                          provider=provider))
+    return out
+
+
 def events(before: dict, after: dict, now: datetime) -> list[dict]:
     """Notifications for transitions between two snapshots (model() output)."""
     out = []
@@ -255,6 +285,7 @@ def events(before: dict, after: dict, now: datetime) -> list[dict]:
         old = before.get(provider)
         if old is None:
             continue
+        out += reset_events(provider, now, p.get("reset_watch"), old.get("reset_watch"))
         label = provider.capitalize()
         if p["enabled"] and old["available"] and not p["available"]:
             back = local_time(p["next_back"], now)

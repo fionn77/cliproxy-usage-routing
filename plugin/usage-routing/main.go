@@ -56,7 +56,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.14.2"
+	version              = "1.15.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -65,6 +65,8 @@ type configField struct {
 	Type        string
 	Description string
 }
+
+const sourcesHelp = ": built-in names (Codex: codex-reset.com, codex-resets.com; Claude: clauderesets.com, claude-reset.com; either: limitreset.net, agentresets.com) or the URL of any tracker's JSON API, RSS, Atom or JSON Feed, comma-separated, main source first. Every source is checked; try a new one with `cliproxy-usage resets test URL`."
 
 const orderHelp = "accounts for new conversations, one list per usage window (set by dragging on the Usage routing page): aliases best first, comma-separated, = between accounts sharing a place. The 5-hour list decides and the weekly list breaks its ties; both empty means automatic. Followed strictly: an account is skipped only while it is under the 5-hour headroom, at its limit, used up or cooling down."
 
@@ -85,6 +87,12 @@ var configFields = []configField{
 	{"anti_flapping_margin_pct", "integer", "Anti-flapping: switch only to an account scoring at least this % better (0-200)."},
 	{"anti_flapping_min_interval_minutes", "integer", "Anti-flapping: minimum minutes between switches (0-1440)."},
 	{"reset_overrides", "boolean", "Use announced early reset times entered with `cliproxy-usage override add`."},
+	{"reset_watch", "boolean", "Reset watch: check free public trackers for early usage resets announced on X (no X account or API)."},
+	{"reset_watch_spend_reserve", "boolean", "Reset watch: while a reset is announced, pause the provider's account limits until it lands, so allowance the reset would wipe is used first."},
+	{"reset_watch_codex_minutes", "integer", "Reset watch: check the Codex sources every this many minutes (0-60; 0 skips Codex)."},
+	{"reset_watch_claude_minutes", "integer", "Reset watch: check the Claude sources every this many minutes (0-60; 0 skips Claude)."},
+	{"reset_sources_codex", "string", "Reset watch sources for Codex" + sourcesHelp},
+	{"reset_sources_claude", "string", "Reset watch sources for Claude" + sourcesHelp},
 }
 
 // fields is the rule switches plus a switch and a percentage per usage window,

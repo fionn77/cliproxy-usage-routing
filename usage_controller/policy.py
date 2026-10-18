@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,19 @@ DEFAULTS = {
         "five_hour_headroom": {"enabled": True, "min_remaining_pct": 30, "reset_grace_minutes": 15},
         "anti_flapping": {"enabled": True, "min_interval_minutes": 60, "margin_pct": 25},
         "reset_overrides": {"enabled": False},
+        # Early resets announced on X, read from free community trackers
+        # (reset_watch.py). sources: per provider, catalog names or URLs, the
+        # first is the main one; every one is checked each check_minutes
+        # (0 skips the provider). spend_reserve pauses the provider's account
+        # limits while a reset is announced, until it lands or
+        # announcement_hours pass. catalog/formats add your own sources.
+        "reset_watch": {"enabled": False, "spend_reserve": True,
+                        "sources": {"claude": "clauderesets.com, claude-reset.com",
+                                    "codex": "codex-reset.com, codex-resets.com"},
+                        "check_minutes": {"claude": 10, "codex": 2},
+                        "announcement_hours": 24, "timeout_seconds": 10, "catalog": {}, "formats": {},
+                        # "today" or "by EOD" in a post means this zone's day.
+                        "announcer_timezone": "America/Los_Angeles"},
     },
     # Legacy shared limits seed independent five_hour / weekly settings.
     # A window can override enabled and min_remaining_pct; the controller
@@ -59,6 +73,7 @@ OPTIONS = {
     "five-hour-headroom": "five_hour_headroom",
     "anti-flapping": "anti_flapping",
     "reset-overrides": "reset_overrides",
+    "reset-watch": "reset_watch",
 }
 
 
@@ -84,11 +99,18 @@ DASHBOARD_FIELDS = {
     "anti_flapping_margin_pct": ("rules", "anti_flapping", "margin_pct"),
     "anti_flapping_min_interval_minutes": ("rules", "anti_flapping", "min_interval_minutes"),
     "reset_overrides": ("rules", "reset_overrides", "enabled"),
+    "reset_watch": ("rules", "reset_watch", "enabled"),
+    "reset_watch_spend_reserve": ("rules", "reset_watch", "spend_reserve"),
+    "reset_sources_claude": ("rules", "reset_watch", "sources", "claude"),
+    "reset_sources_codex": ("rules", "reset_watch", "sources", "codex"),
+    "reset_watch_claude_minutes": ("rules", "reset_watch", "check_minutes", "claude"),
+    "reset_watch_codex_minutes": ("rules", "reset_watch", "check_minutes", "codex"),
 }
 # Allowed range for each numeric dashboard field.
 DASHBOARD_LIMITS = {"pct": (0, 100), "minutes": (0, 1440),
                     "five_hour_reset_grace_minutes": (0, 300),   # within one 5-hour window
-                    "anti_flapping_margin_pct": (0, 200)}        # a score may more than double
+                    "anti_flapping_margin_pct": (0, 200),        # a score may more than double
+                    "reset_watch_claude_minutes": (0, 60), "reset_watch_codex_minutes": (0, 60)}
 
 
 WINDOWS = ("five_hour", "weekly")
@@ -179,6 +201,12 @@ def _coerce(field: str, value):
     """Validated dashboard value, or None when unusable."""
     if field.startswith(("first_choice_", "weekly_choice_")):
         return join_tiers(split_tiers(value)) if isinstance(value, str) else None
+    if field.startswith("reset_sources_"):
+        if not isinstance(value, str):
+            return None
+        specs = [part.strip() for part in value.split(",") if part.strip()]
+        valid = all(re.fullmatch(r"https?://\S+|[\w.-]+", spec) for spec in specs)
+        return ", ".join(specs) if valid else None
     if field in ("usage_refresh_seconds", "usage_refresh_request"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
             return None
@@ -232,7 +260,7 @@ def dashboard_field(option: str, setting: str = "", policy: dict | None = None) 
         return "controller"
     rule = OPTIONS.get(option)
     if rule:
-        path = ("rules", rule, setting or "enabled")
+        path = ("rules", rule, *(setting or "enabled").split("."))
     elif option == "limits" and setting:
         path = ("limits", *setting.split("."))
     elif option in ORDERS and setting:
@@ -297,6 +325,23 @@ def validate(policy: dict) -> None:
             raise ValueError(f"priorities.{key} must be an integer")
     if policy["priorities"]["minimum"] > policy["priorities"]["preferred"]:
         raise ValueError("priorities.minimum must not exceed priorities.preferred")
+    watch = rules.get("reset_watch", {})
+    if not isinstance(watch.get("spend_reserve"), bool):
+        raise ValueError("rules.reset_watch.spend_reserve must be true or false")
+    for provider in policy["providers"]:
+        if _coerce("reset_sources_" + provider, (watch.get("sources") or {}).get(provider, "")) is None:
+            raise ValueError(f"rules.reset_watch.sources.{provider} must be source names or URLs, comma-separated")
+        minutes = (watch.get("check_minutes") or {}).get(provider, 0)
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or not 0 <= minutes <= 60:
+            raise ValueError(f"rules.reset_watch.check_minutes.{provider} must be a whole number 0-60")
+    for key in ("announcement_hours", "timeout_seconds"):
+        if isinstance(watch.get(key), bool) or not isinstance(watch.get(key), (int, float)) or watch[key] <= 0:
+            raise ValueError(f"rules.reset_watch.{key} must be a positive number")
+    if not isinstance(watch.get("announcer_timezone"), str):
+        raise ValueError("rules.reset_watch.announcer_timezone must be a time zone name, e.g. America/Los_Angeles")
+    for key in ("catalog", "formats"):
+        if not isinstance(watch.get(key), dict):
+            raise ValueError(f"rules.reset_watch.{key} must be an object")
     for alias, limit in policy.get("limits", {}).items():
         for window in WINDOWS:
             cfg = window_settings(limit, window)

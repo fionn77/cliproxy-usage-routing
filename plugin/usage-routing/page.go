@@ -16,6 +16,7 @@ import (
 type status struct {
 	At                  string       `json:"at"`
 	Updated             string       `json:"updated"`
+	UsageCheckedAt      string       `json:"usage_checked_at"`
 	SettingsSource      string       `json:"settings_source"`
 	PendingLimitFields  string       `json:"pending_limit_fields"`
 	RefreshSeconds      int          `json:"refresh_seconds"`
@@ -66,6 +67,36 @@ type provider struct {
 	Choices           []string    `json:"choices"`
 	ManualOrder       bool        `json:"manual_order"`
 	Orders            []orderList `json:"orders"`
+	ResetWatch        *watchView  `json:"reset_watch"`
+}
+
+// watchView is a provider's reset watch line: an announced or the last
+// reset, a recent banked one, and each tracker's health. Times are ISO for
+// the page script to show in the viewer's zone; *Text is the server's.
+type watchView struct {
+	State        string        `json:"state"` // announced | quiet | down
+	Label        string        `json:"label"`
+	At           string        `json:"at"`
+	AtText       string        `json:"at_text"`
+	Text         string        `json:"text"`
+	URL          string        `json:"url"`
+	Effect       string        `json:"effect"`
+	Expected     string        `json:"expected"`
+	ExpectedText string        `json:"expected_text"`
+	There        string        `json:"there"`
+	Warning      string        `json:"warning"`
+	BankedAt     string        `json:"banked_at"`
+	BankedAtText string        `json:"banked_at_text"`
+	BankedText   string        `json:"banked_text"`
+	BankedURL    string        `json:"banked_url"`
+	Checked      string        `json:"checked"`
+	Sources      []watchSource `json:"sources"`
+}
+
+type watchSource struct {
+	Name  string `json:"name"`
+	State string `json:"state"` // ok | failing | down | waiting
+	Title string `json:"title"`
 }
 
 // orderList is one of a provider's two orders (5-hour, weekly) as places;
@@ -101,6 +132,8 @@ type account struct {
 	WeekReset string       `json:"week_reset"`
 	FivePct   *float64     `json:"five_pct"`
 	WeekPct   *float64     `json:"week_pct"`
+	FiveISO   string       `json:"five_reset_iso"`
+	WeekISO   string       `json:"week_reset_iso"`
 	FiveAt    string       `json:"five_at"`
 	FiveIn    string       `json:"five_in"`
 	WeekAt    string       `json:"week_at"`
@@ -238,6 +271,16 @@ patch(match,child);cursor=match.nextSibling;});
 while(cursor){var following=cursor.nextSibling;current.removeChild(cursor);cursor=following;}
 if(current.tagName==='SELECT'){current.value=next.value;}
 }
+var zoneFmt=null;try{zoneFmt={day:new Intl.DateTimeFormat('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}),
+clock:new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}),
+dnum:new Intl.DateTimeFormat('en-US',{day:'numeric'}),mon:new Intl.DateTimeFormat('en-US',{month:'short'}),key:new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit'}),
+stamp:new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}),
+full:new Intl.DateTimeFormat('en-GB',{dateStyle:'full',timeStyle:'long'})};}catch(e){}
+function localize(root){if(!zoneFmt){return;}var now=new Date();
+root.querySelectorAll('time[data-f]').forEach(function(t){var at=new Date(t.getAttribute('datetime'));if(isNaN(at)){return;}var f=t.dataset.f,text;
+if(f==='moment'){var days=Math.abs(now-at)/864e5;text=zoneFmt.key.format(at)===zoneFmt.key.format(now)?zoneFmt.clock.format(at):days<6?zoneFmt.day.format(at):zoneFmt.dnum.format(at)+' '+zoneFmt.mon.format(at);}
+else if(f==='stamp'){text=zoneFmt.stamp.format(at).replace(/,/g,'');}else{text=zoneFmt.day.format(at);}
+text=text.replace(/,/g,'');if(t.textContent!==text){t.textContent=text;}var title=zoneFmt.full.format(at);if(t.title!==title){t.title=title;}});}
 function schedule(){clearTimeout(timer);timer=setTimeout(function(){refresh().finally(schedule);},1000);}
 async function refresh(expected){
 if(refreshing||(!expected&&(!canRefresh()||confirming))){return false;}refreshing=true;var startedRevision=revision;
@@ -253,7 +296,7 @@ if(expected&&expected.rename_account&&!content.querySelector('section[data-key="
 if(expected&&(!Object.keys(expected).every(function(k){return k==='rename_account'||config[k]===expected[k];})||Number(content.dataset.applyErrors)>0||
 (expected.usage_refresh_request&&Number(content.dataset.pollRequest)!==expected.usage_refresh_request))){return false;}
 if(revision!==startedRevision){return false;}if(!canRefresh(expected)){return !!expected;}
-patch(document.getElementById('status-content'),content);patch(document.getElementById('updated'),updated);wireEditors();
+localize(content);localize(updated);patch(document.getElementById('status-content'),content);patch(document.getElementById('updated'),updated);wireEditors();
 interval=Number(config.usage_refresh_seconds===undefined?60:config.usage_refresh_seconds);intervalSelect.value=String(interval);refreshNote.textContent='';return true;
 }catch(e){refreshNote.textContent='Could not update. Showing the last available data.';}
 finally{clearTimeout(timeout);refreshing=false;}}
@@ -389,8 +432,11 @@ if(num.value===''||!Number.isInteger(n)||n<0||n>100){say('A limit is a whole num
 var on=cb.checked,v={};v[f.dataset.switch]=on;v[f.dataset.pct]=n;
 save(v,function(){f.dataset.savedOn=String(on);f.dataset.savedValue=String(n);sync();});});wired.set(f,sync);sync();});
 }
-wireEditors();schedule();
+localize(document);wireEditors();schedule();
 })();`
+
+// The script shows every <time data-f> in the viewer's time zone (localize);
+// the server's text, in its detected zone, stays when Intl is missing.
 
 // pageCSP allows exactly pageScript, same-origin fetches and inline styles.
 var pageCSP = func() string {
@@ -447,6 +493,16 @@ form.setting button.reset{display:inline-flex;align-items:center;gap:5px;margin:
 form.setting button.reset svg{width:12px;height:12px}
 form.setting button:hover{border-color:var(--accent)}
 .rule form.setting+p{margin-top:6px;font-size:12px}
+.watch{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 12px;margin:0 0 12px;font-size:13px;color:var(--ink2)}
+.watch .bell{width:16px;height:16px;flex:none;color:var(--muted)}
+.watch.announced{border-color:var(--accent);background:var(--accent-wash)}.watch.announced .bell{color:var(--accent)}.watch.announced .wh{color:var(--ink);font-weight:600}
+.watch.down{border-left:3px solid var(--critical)}
+.watch .wtext{flex:1 1 300px;min-width:0}
+.watch a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}.watch a:hover{text-decoration-color:currentColor}
+.watch .wd{color:var(--muted)}.watch .wb{display:block;color:var(--muted);margin-top:2px}
+.wsrc{display:flex;gap:4px 12px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.src i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:var(--neutral);vertical-align:1px}
+.src.ok i{background:var(--good)}.src.failing i{background:var(--warning)}.src.down i{background:var(--critical)}
 .prov{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:26px 0 10px}
 .prov h2{margin:0;font-size:16px;letter-spacing:0;text-transform:capitalize;color:var(--ink)}
 .prov .sub b{color:var(--ink);font-weight:600}
@@ -566,12 +622,14 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 #refresh-note{color:var(--muted)}
 </style></head><body>
 {{define "pace"}}<span class="pace{{if eq .State "exhausted"}} exhausted{{end}}" tabindex="0" role="img" aria-label="{{or .Label "Pace unavailable"}}" title="{{or .Label "Pace unavailable"}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{if eq .State "exhausted"}}<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>{{else if eq .State "ahead"}}<path d="m3 17 6-6 4 4 8-10M15 5h6v6"/>{{else if eq .State "under"}}<path d="m3 7 6 6 4-4 8 10M15 19h6v-6"/>{{else if eq .State "on"}}<path d="M4.9 19a9 9 0 1 1 14.2 0M12 13l4-5"/><circle cx="12" cy="13" r="1"/>{{else}}<path d="M7 12h10"/>{{end}}</svg></span>{{end}}
+{{define "time"}}{{if .ISO}}<time datetime="{{.ISO}}" data-f="{{.F}}">{{.Text}}</time>{{else}}{{.Text}}{{end}}{{end}}
+{{define "watchhead"}}{{.Label}}{{if .At}} {{template "time" (dict "ISO" .At "F" "moment" "Text" .AtText)}}{{end}}{{if .Text}}: “{{.Text}}”{{end}}{{end}}
 {{define "meter"}}<div class="meter" data-key="{{.Label}}"><div class="row"><span>{{.Label}}</span><span class="balance"><span class="val">{{if ge .W 0}}{{.W}}% <small>left</small>{{else}}<small>No data</small>{{end}}</span>{{template "pace" .Pace}}</span></div>
 <div class="track" data-label="{{.Label}}" data-w="{{.W}}"{{if .Pace.TimeLeft}} data-t="{{width .Pace.TimeLeft}}"{{end}}{{if .Limit.Field}}{{if .Limit.On}} data-limit="{{.Limit.Value}}"{{end}}{{else if ge .L 0}} data-limit="{{.L}}"{{end}}><div class="fills"><div class="bar" role="meter" aria-label="{{.Label}} left" aria-valuemin="0" aria-valuemax="100"{{if ge .W 0}} aria-valuenow="{{.W}}"{{end}} style="width:{{if ge .W 0}}{{.W}}{{else}}0{{end}}%"></div>{{if .Limit.Field}}<div class="reserve" style="width:{{reserve .W .Limit.Value}}%"{{if not .Limit.On}} hidden{{end}}></div>{{end}}{{with gap .W .Pace}}<div class="gap{{if .Over}} over{{end}}" style="left:{{.From}}%;width:{{.Size}}%" aria-label="{{.Title}}"></div>{{end}}</div>{{if .Limit.Field}}<div class="mark" style="left:{{.Limit.Value}}%"{{if not .Limit.On}} hidden{{end}} aria-hidden="true"></div><input class="limit-slider" type="range" min="0" max="100" step="1" value="{{.Limit.Value}}" aria-label="{{.Label}} limit for {{.Account}}, percent left"{{if not .Limit.On}} hidden{{end}} disabled>{{else if ge .L 0}}<div class="mark" style="left:{{.L}}%" title="limit {{.L}}%" aria-hidden="true"></div>{{end}}</div>
-<div class="when">{{if .At}}resets {{.At}}{{if .In}} · {{.In}}{{end}}{{else}}reset time unknown{{end}}</div>
+<div class="when">{{if .At}}resets {{template "time" (dict "ISO" .ISO "F" "day" "Text" .At)}}{{if .In}} · {{.In}}{{end}}{{else}}reset time unknown{{end}}</div>
 {{if .Limit.Field}}<form class="limit" data-switch="{{.Limit.Field}}" data-pct="{{.Limit.PctField}}" data-saved-on="{{.Limit.On}}" data-saved-value="{{.Limit.Value}}"><label><input type="checkbox"{{if .Limit.On}} checked{{end}} disabled role="switch" aria-label="Enable {{.Label}} limit for {{.Account}}"><span class="limit-state">{{if .Limit.On}}Stop below{{else}}Off · stop below{{end}}</span></label><input type="number" min="0" max="100" step="1" value="{{.Limit.Value}}" disabled aria-label="{{.Label}} limit for {{.Account}}, percent left"> % left <button type="submit" hidden disabled>Save</button></form>{{end}}
 </div>{{end}}
-<header><h1>Usage routing</h1><span id="updated" class="sub">{{with .Status}}Usage checked {{.Updated}}{{if ne .SettingsSource "dashboard"}} ({{.SettingsSource}} in use){{end}}{{end}}</span></header>
+<header><h1>Usage routing</h1><span id="updated" class="sub">{{with .Status}}Usage checked {{template "time" (dict "ISO" .UsageCheckedAt "F" "stamp" "Text" .Updated)}}{{if ne .SettingsSource "dashboard"}} ({{.SettingsSource}} in use){{end}}{{end}}</span></header>
 <div class="refresh-controls"><label for="refresh-interval">Usage updates <span class="select"><select id="refresh-interval" data-seconds="{{with .Status}}{{.RefreshSeconds}}{{else}}60{{end}}" disabled><option value="0">Manual only</option><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option><option value="300">Every 5 minutes</option></select></span></label><button type="button" id="refresh-now">Update usage now</button><span class="sub">Fresh provider usage. Limit saves apply immediately.</span><span id="refresh-note" role="status" aria-live="polite"></span></div>
 <noscript><p class="warn">Enable JavaScript for automatic updates and limit editing.</p></noscript>
 <p id="msg" class="msg" role="status" aria-live="polite" hidden></p>
@@ -580,12 +638,13 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{if $.Stale}}<p class="warn">The last run is more than 15 minutes old; the controller may be stopped.</p>{{end}}
 {{range .Errors}}<p class="warn">{{.}}</p>{{end}}
 {{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note" title="New conversations start on the first account in the 5-hour list; the weekly list breaks ties. The next one takes over while it is under the 5-hour headroom, at its limit, used up or cooling down.">{{if .ManualOrder}}Your order · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
+{{with .ResetWatch}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} ({{.There}}){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}{{if .BankedAt}}<span class="wb">{{if .BankedURL}}<a href="{{.BankedURL}}" target="_blank" rel="noopener noreferrer">Banked reset {{template "time" (dict "ISO" .BankedAt "F" "moment" "Text" .BankedAtText)}}: “{{.BankedText}}”</a>{{else}}Banked reset {{template "time" (dict "ISO" .BankedAt "F" "moment" "Text" .BankedAtText)}}: “{{.BankedText}}”{{end}} · apply it yourself when you want it</span>{{end}}</div><div class="wsrc" title="Reset watch {{.Checked}}">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div></div>{{end}}
 {{if and (gt (len .Accounts) 1) .Orders}}<div class="orders" data-choices="{{join .Choices}}">{{range .Orders}}{{$label := .Label}}<div class="olist" data-key="order-{{.Field}}" data-order-field="{{.Field}}"><div class="otitle"><span>{{.Label}}</span><span class="hint" hidden>drag to reorder · drop onto a row to share it</span></div><div class="tiers">{{range $i, $t := .Tiers}}<div class="tier{{if gt (len $t) 1}} shared{{end}}" data-key="place-{{inc $i}}"><span class="place">{{inc $i}}</span><div class="chips">{{range $t}}<span class="chip{{if .Chosen}} chosen{{end}}" data-key="{{.Account}}" data-account="{{.Account}}" tabindex="0" role="button" aria-label="{{.Account}}, place {{inc $i}} in the {{$label}} order; drag or press the up and down arrow keys to move"{{if .Chosen}} title="New conversations start here"{{end}}><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{{.Account}}{{with .State}} <small>{{.}}</small>{{end}}</span>{{end}}</div></div>{{end}}</div></div>{{end}}</div>{{end}}
 <div class="accts">{{range .Accounts}}
 <section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}">
 <div class="head"><div class="name"{{if .Preferred}} title="Selected for new conversations"{{end}}>{{.Account}}</div><button type="button" class="rename-btn" aria-label="Rename {{.Account}}" title="Rename" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button><form class="rename" data-old="{{.Account}}" hidden><input type="text" value="{{.Account}}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="New name for {{.Account}}"><button type="submit">Save</button><button type="button" class="cancel">Cancel</button></form></div>
-{{template "meter" (dict "Label" "5-hour window" "W" (width .FivePct) "L" (width .LimitPct) "At" .FiveAt "In" .FiveIn "Limit" .FiveLimit "Account" .Account "Pace" .FivePace)}}
-{{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
+{{template "meter" (dict "Label" "5-hour window" "W" (width .FivePct) "L" (width .LimitPct) "At" .FiveAt "ISO" .FiveISO "In" .FiveIn "Limit" .FiveLimit "Account" .Account "Pace" .FivePace)}}
+{{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "ISO" .WeekISO "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
 
 {{if or .Stopped (not .Enabled) .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if not .Enabled}}<span>Disabled</span>{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
 </section>{{end}}</div></div>{{end}}
@@ -594,7 +653,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 </details>
 <details id="table-view"><summary>Table view</summary>{{range .Providers}}<div class="wrap" data-key="{{.Name}}"><table><caption class="sub" style="text-align:left;text-transform:capitalize">{{.Name}}</caption>
 <tr><th>Account</th><th class="r">Limit</th><th class="r">Priority</th><th>Class</th><th class="r">5h left</th><th>5h resets</th><th class="r">Week left</th><th>Week resets</th><th>5h pace</th><th>Weekly pace</th><th>Why</th></tr>
-{{range .Accounts}}<tr><td>{{.Account}}{{if .Stopped}} (stopped){{else if not .Enabled}} (disabled){{end}}</td><td class="r">{{or .Limit "-"}}</td><td class="r">{{or .Rank "—"}}</td><td>{{.Class}}</td><td class="r">{{.FiveLeft}}</td><td>{{.FiveReset}}</td><td class="r">{{.WeekLeft}}</td><td>{{.WeekReset}}</td><td>{{template "pace" .FivePace}}</td><td>{{template "pace" .WeekPace}}</td><td>{{range .Reasons}}{{.}} {{end}}{{if .Note}}note: {{.Note}}{{end}}</td></tr>{{end}}
+{{range .Accounts}}<tr><td>{{.Account}}{{if .Stopped}} (stopped){{else if not .Enabled}} (disabled){{end}}</td><td class="r">{{or .Limit "-"}}</td><td class="r">{{or .Rank "—"}}</td><td>{{.Class}}</td><td class="r">{{.FiveLeft}}</td><td>{{if .FiveAt}}{{template "time" (dict "ISO" .FiveISO "F" "day" "Text" .FiveAt)}}{{if .FiveIn}} ({{.FiveIn}}){{end}}{{else}}-{{end}}</td><td class="r">{{.WeekLeft}}</td><td>{{if .WeekAt}}{{template "time" (dict "ISO" .WeekISO "F" "day" "Text" .WeekAt)}}{{if .WeekIn}} ({{.WeekIn}}){{end}}{{else}}-{{end}}</td><td>{{template "pace" .FivePace}}</td><td>{{template "pace" .WeekPace}}</td><td>{{range .Reasons}}{{.}} {{end}}{{if .Note}}note: {{.Note}}{{end}}</td></tr>{{end}}
 </table></div>{{end}}</details>
 {{end}}{{end}}</main>
 <script>` + pageScript + `</script>

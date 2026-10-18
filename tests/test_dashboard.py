@@ -238,9 +238,9 @@ class StatusPage(unittest.TestCase):
         for name in ("claude-work.json", "claude-gmail.json", "codex-plus.json", "@"):
             self.assertNotIn(name, text)
         self.assertIn("(unnamed account)", text)
-        self.assertEqual(len(data["options"]), 5)
         self.assertEqual([o["field"] for o in data["options"]],
-                         ["controller", "expiring_weekly_first", "five_hour_headroom", "anti_flapping", "reset_overrides"])
+                         ["controller", "expiring_weekly_first", "five_hour_headroom", "anti_flapping", "reset_overrides",
+                          "reset_watch", "reset_watch_spend_reserve"])
         self.assertEqual(work["five_limit"], {"field": "limit_claude_work_five_hour",
                          "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15})
         self.assertEqual(work["week_limit"]["field"], "limit_claude_work_weekly")

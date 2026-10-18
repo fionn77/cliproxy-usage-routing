@@ -48,7 +48,7 @@ confirmed on a fresh install.
 - Policy: `~/.config/cliproxy-usage/policy.json` (`CLIPROXY_USAGE_POLICY`):
   aliases (auth file names, which contain e-mail addresses), limits, order.
 - State: `~/.local/state/cliproxy-usage/` (`CLIPROXY_USAGE_STATE`):
-  `state.json`, `home-assistant.json`, locks.
+  `state.json`, `home-assistant.json`, `reset-watch.json` (reset watch: public posts, source health), locks.
 - Status page data: `CLIPROXY_DIR/usage-status/status.json`
   (`CLIPROXY_USAGE_STATUS`), readable by anyone who can reach the proxy port.
 
@@ -86,6 +86,11 @@ confirmed on a fresh install.
 - Optional: Home Assistant with an MQTT broker, the Companion app for
   notifications and widgets.
 
+- Optional reset watch (off by default): unauthenticated HTTPS GETs to the
+  community trackers listed in the policy (`rules.reset_watch.sources`, e.g.
+  codex-reset.com, clauderesets.com) every few minutes. No account, key or
+  personal data is sent; the User-Agent names this project.
+
 ## 8. Settings (formerly setup-specific values)
 
 | Setting | Default | Used by |
@@ -93,7 +98,7 @@ confirmed on a fresh install.
 | `CLIPROXY_DIR` | `/srv/docker/cliproxy` | status path, path unit, plugin install |
 | `CLIPROXY_MANAGEMENT_URL` | `http://127.0.0.1:8317/v0/management` | controller |
 | `CLIPROXY_DEFER_UNITS` | none | units that restart the proxy; runs wait |
-| `CLIPROXY_TIMEZONE` | system zone, else UTC | displayed times |
+| `CLIPROXY_TIMEZONE` | `TZ`, else the system zone, else UTC (`install.sh` prints it) | CLI, journal, notifications; the page uses the viewer's browser zone |
 | `CLIPROXY_STATUS_URL` | none | HA card link, notification tap target, discovery origin |
 | `CLIPROXY_MQTT_HOST` / `_PORT` / `_USER` | none / 1883 / `cliproxy-usage` | HA mirror |
 | `HASS_URL` | `http://127.0.0.1:8123` | HA setup script |
@@ -126,3 +131,10 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   secrets are injected by `bin/cliproxy-usage` instead of hard-coded
   agent-secret unit lines; schedule-registry code moved to untracked
   `local/`; tests use a neutral sample installation.
+- 2026-10-18: Optional reset watch (`usage_controller/reset_watch.py`):
+  outbound requests to configurable third-party trackers, off by default;
+  sources, formats and intervals are policy and dashboard settings, not code.
+  New state file `reset-watch.json` in `CLIPROXY_USAGE_STATE`.
+- 2026-10-18: The Usage routing page shows times in each viewer's browser
+  time zone (`<time>` elements, the server zone as fallback); `install.sh`
+  prints the detected server zone and warns on UTC.
