@@ -140,7 +140,7 @@ class Model(unittest.TestCase):
         self.assertEqual(c["state_topic"], "cliproxy/usage/account/claude_work")
         self.assertEqual(c["expire_after"], ha.EXPIRE)
         self.assertEqual(configs["homeassistant/sensor/cliproxy_codex/summary/config"]["device"]["name"], "CLIProxy Codex")
-        self.assertEqual(len(configs), 2 * 5 + 3 * 6)
+        self.assertEqual(len(configs), 2 * 6 + 3 * 6)
         self.assertEqual(ha.image_discovery()["homeassistant/image/cliproxy_usage/cards/config"]["content_type"], "image/png")
 
 
@@ -222,7 +222,7 @@ class Publishing(unittest.TestCase):
         client = FakeClient()
         state = ha.run(base(), {}, NOW, client, ("u", "p"))
         topics = [t for t, *_ in client.published]
-        self.assertEqual(len(topics), 29 + 5 + 1)
+        self.assertEqual(len(topics), 31 + 5 + 1)
         self.assertTrue(all(t.startswith("homeassistant/") for t in topics[:29]))  # discovery first
         self.assertNotIn(ha.EVENT_TOPIC, topics)
         image = next(p for t, p, *_ in client.published if t == ha.IMAGE_TOPIC)

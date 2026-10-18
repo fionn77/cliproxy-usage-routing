@@ -41,9 +41,13 @@ IMAGE_REFRESH = 1800     # re-render unchanged cards so "as of" stays roughly cu
 EXPIRE = 3600            # sensors go unavailable after an hour without data
 FAIL_AFTER = 1800        # exit non-zero once publishing has failed this long
 STATUSES = ["available", "cooling", "paused", "used_up", "off"]
-# Reset watch fields (status_page.watch_view) that notifications compare.
+# Reset watch fields (status_page.watch_view): what notifications compare and
+# what the card's reset line shows. Volatile text ("checked 2 min ago") stays out.
 RESET_KEYS = ("pending_key", "pending_text", "expected_by", "pause_limits", "reset_key", "reset_text",
-              "banked_key", "banked_text", "down")
+              "banked_key", "banked_text", "down",
+              "state", "label", "at", "text", "url", "effect", "expected", "there", "warning",
+              "banked_at", "banked_url")
+WATCH_STATES = ["announced", "quiet", "down", "off"]
 BLOCKED = {"paused", "used_up"}
 # The Usage routing page as reachable from the phone (optional): the card's
 # header link and the notification tap target.
@@ -155,7 +159,9 @@ def model(status: dict) -> dict:
             "next_back_account": backs[0][1] if backs else None,
             "summary": summary(accounts),
             "checked": status.get("usage_checked_at"),
-            "reset_watch": {k: (p.get("reset_watch") or {}).get(k) for k in RESET_KEYS} if p.get("reset_watch") else None,
+            "reset_watch": {**{k: (p.get("reset_watch") or {}).get(k) for k in RESET_KEYS},
+                            "sources": [{"name": src["name"], "state": src["state"]}
+                                        for src in p["reset_watch"]["sources"]]} if p.get("reset_watch") else None,
         }
     return providers
 
@@ -197,6 +203,11 @@ def discovery(providers: dict) -> dict:
               "json_attributes_template": "{{ {'account': value_json.next_back_account} | tojson }}"}),
             ("checked", "Usage checked", "{{ value_json.checked }}",
              {"device_class": "timestamp", "entity_category": "diagnostic"}),
+            # announced | quiet | down | off; attributes feed the card's reset line.
+            ("reset_watch", "Reset watch", "{{ value_json.reset_watch.state if value_json.reset_watch else 'off' }}",
+             {"device_class": "enum", "options": WATCH_STATES, "icon": "mdi:restore-alert",
+              "json_attributes_topic": topic,
+              "json_attributes_template": "{{ (value_json.reset_watch or {}) | tojson }}"}),
         ):
             out[f"{DISCOVERY}/sensor/{pid}/{key}/config"] = _sensor(device, f"{pid}_{key}", name, topic, template, **extra)
         for account in p["accounts"]:

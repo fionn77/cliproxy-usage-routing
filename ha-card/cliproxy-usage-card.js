@@ -9,8 +9,9 @@
  *   title: AI usage                      # optional
  *   providers: [claude, codex]           # optional; default all, in this order
  *   link: https://...                    # optional; default the status_url the controller publishes
+ *   reset_watch: false                   # optional; hide the reset watch line (sensor.cliproxy_<provider>_reset_watch)
  */
-const VERSION = "1.3.3";
+const VERSION = "1.4.0";
 const ORDER = ["claude", "codex"];
 const PACE = {
   exhausted: ["Limit reached: no allowance left until this window resets", '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>'],
@@ -30,6 +31,27 @@ function clock(iso, now, withDay = true) {
   const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   const sameDay = at.toDateString() === now.toDateString();
   return sameDay || !withDay ? time : `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
+}
+
+/* "18:21" today, "Sat 18:21" within six days, else "4 Sep"; the viewer's zone. */
+function moment(iso, now) {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  if (Math.abs(now - at) >= 6 * 864e5) return `${at.getDate()} ${at.toLocaleDateString("en-US", { month: "short" })}`;
+  return clock(iso, now);
+}
+
+/* The reset watch line: an announced or the last reset, a recent banked one, source dots. */
+function watchLine(w, now) {
+  if (!w || !w.label) return "";
+  const head = `${esc(w.label)}${w.at ? ` ${esc(moment(w.at, now))}` : ""}${w.text ? `: “${esc(w.text)}”` : ""}`;
+  const detail = [w.effect ? `${esc(w.effect)}${w.expected ? `, expected by ${esc(moment(w.expected, now))} (${esc(w.there)})` : ""}.` : "",
+    w.warning ? esc(w.warning) : ""].filter(Boolean).join(" ");
+  const banked = w.banked_at ? `<span class="wb">Banked reset ${esc(moment(w.banked_at, now))}: “${esc(w.banked_text)}” · apply it yourself when you want it</span>` : "";
+  const link = (url, body) => (/^https:\/\//.test(url || "") ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>` : body);
+  const dots = (w.sources || []).map((src) => `<span class="src ${esc(src.state)}" title="${esc(src.name)}: ${esc(src.state)}"><i></i>${esc(src.name)}</span>`).join("");
+  return `<div class="watch ${esc(w.state)}"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">${link(w.url, head)}</span>${
+    detail ? ` <span class="wd">${detail}</span>` : ""}${banked}</div><div class="wsrc">${dots}</div></div>`;
 }
 
 function until(iso, now) {
@@ -96,6 +118,16 @@ ha-card{padding:16px 16px 18px;font-size:14px;line-height:1.45}
 .ph b{font-size:15px;font-weight:600;color:var(--ink)}
 .ph span{font-size:12.5px;color:var(--muted)}
 .ph span.bad{color:var(--critical)}
+.watch{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;border:1px solid var(--line);border-radius:10px;background:var(--cp-card);padding:7px 10px;margin:0 0 10px;font-size:12.5px;color:var(--muted)}
+.watch .bell{width:15px;height:15px;flex:none}
+.watch.announced{border-color:var(--cp-blue);background:var(--cp-wash)}.watch.announced .bell{color:var(--cp-blue)}.watch.announced .wh{color:var(--ink);font-weight:600}
+.watch.down{border-left:3px solid var(--critical)}
+.watch .wtext{flex:1 1 240px;min-width:0}.watch .wh{color:var(--ink)}
+.watch a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}
+.watch .wb{display:block;margin-top:2px}
+.wsrc{display:flex;gap:2px 10px;flex-wrap:wrap;font-size:11.5px}
+.src i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;background:#898781;vertical-align:1px}
+.src.ok i{background:#0ca30c}.src.failing i{background:#fab219}.src.down i{background:var(--critical)}
 .accts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}
 .acct{border:1px solid var(--line);background:var(--cp-card);border-radius:12px;padding:12px 14px}
 .acct.pref{border-color:var(--cp-blue);box-shadow:inset 0 0 0 1px var(--cp-blue);background:var(--cp-wash)}
@@ -147,8 +179,8 @@ class CliproxyUsageCard extends HTMLElement {
 
   providerStates() {
     const states = this._hass?.states || {};
-    return Object.keys(states).filter((id) => /^sensor\.cliproxy_[a-z0-9]+_(routing_to|next_account_back|usage_checked)$/.test(id))
-      .map((id) => [id, states[id].state]);
+    return Object.keys(states).filter((id) => /^sensor\.cliproxy_[a-z0-9]+_(routing_to|next_account_back|usage_checked|reset_watch)$/.test(id))
+      .map((id) => [id, states[id].state, id.endsWith("_reset_watch") ? states[id].attributes : null]);
   }
 
   connectedCallback() {
@@ -181,8 +213,11 @@ class CliproxyUsageCard extends HTMLElement {
       const note = down
         ? `<span class="bad">No account available${back && !["unknown", "unavailable"].includes(back.state) ? ` · back ${esc(clock(back.state, now))}` : ""}</span>`
         : routing && routing !== "none" ? `<span>New conversations start on ${esc(routing)}</span>` : "";
+      const watch = hass.states[`sensor.cliproxy_${p}_reset_watch`];
+      const line = watch && !["off", "unknown", "unavailable"].includes(watch.state) && this.config.reset_watch !== false
+        ? watchLine({ ...watch.attributes, state: watch.state }, now) : "";
       return `<div class="prov" data-provider="${esc(p)}"><div class="ph"><b>${esc(cap(p))}</b>${note}</div>
-<div class="accts">${rows.map((a) => account(a, now)).join("")}</div></div>`;
+${line}<div class="accts">${rows.map((a) => account(a, now)).join("")}</div></div>`;
     }).join("");
     const link = this.config.link || this.accounts().map((a) => a.attributes.status_url).find(Boolean);
     this.shadowRoot.innerHTML = `<style>${STYLE}

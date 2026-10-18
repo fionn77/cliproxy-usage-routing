@@ -215,7 +215,10 @@ community trackers that follow those accounts. It is **off** by default
   provider's account limits, so allowance the reset would wipe is used first;
   held accounts resume. A newly reported reset triggers a live usage check.
   Home Assistant notifies on an announcement, a reset, a banked reset (apply
-  it yourself) and when no source of a provider has answered for an hour.
+  it yourself) and when no source of a provider has answered for an hour;
+  `sensor.cliproxy_<provider>_reset_watch` (announced, quiet, down, off)
+  carries the page's reset line, which the card (1.4.0+) shows above each
+  provider's accounts (`reset_watch: false` hides it).
 - **The page** shows a line per provider: the pending announcement or the
   last reset (linked to the post), a banked reset from the last week, and a
   dot per source (green answering, amber failing, red down for an hour; hover

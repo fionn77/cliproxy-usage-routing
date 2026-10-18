@@ -420,3 +420,21 @@ class Notifications(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HomeAssistantSensor(unittest.TestCase):
+    def test_reset_watch_sensor_and_card_attributes(self):
+        view = status_page.watch_view(
+            {"enabled": True, "pause_limits": True, "announcer_timezone": "America/Los_Angeles",
+             "sources": [{"name": "codex-reset.com", "ok": True, "down": False, "error": None,
+                          "ok_at": T.isoformat(), "fresh_at": None}],
+             "pending": {"key": "announced:x1", "at": "2026-10-17T16:21:13+00:00", "text": "Landing today",
+                         "url": "https://x.com/thsottiaux/status/1", "expected_by": "2026-10-18T07:00:00+00:00"}}, T)
+        status = {"providers": [{"name": "codex", "accounts": [], "reset_watch": view}]}
+        p = ha.model(status)["codex"]
+        self.assertEqual((p["reset_watch"]["state"], p["reset_watch"]["there"], p["reset_watch"]["sources"]),
+                         ("announced", "00:00 in San Francisco", [{"name": "codex-reset.com", "state": "ok"}]))
+        config = ha.discovery(ha.model(status))["homeassistant/sensor/cliproxy_codex/reset_watch/config"]
+        self.assertEqual((config["options"], config["json_attributes_topic"]),
+                         (ha.WATCH_STATES, "cliproxy/usage/provider/codex"))
+        self.assertIsNone(ha.model({"providers": [{"name": "codex", "accounts": []}]})["codex"]["reset_watch"])
