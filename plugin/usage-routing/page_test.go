@@ -224,23 +224,31 @@ func TestResetWatchLine(t *testing.T) {
 			ResetWatch: &watchView{State: "announced", Label: "Reset announced", At: "2026-10-17T16:21:13+00:00",
 				AtText: "18:21", Text: "Landing <b>today</b>", Effect: "Limits paused until it lands",
 				Expected: "2026-10-18T07:00:00+00:00", ExpectedText: "Sun 09:00", There: "00:00 in San Francisco",
-				URL: "https://x.com/thsottiaux/status/2111492738025959922",
-				BankedAt: "2026-10-14T23:24:55+00:00", BankedAtText: "Thu 01:24", BankedText: "Saved", Checked: "checked just now",
-				Sources: []watchSource{{Name: "codex-reset.com", State: "ok", Title: "answered just now"},
-					{Name: "codex-resets.com", State: "down", Title: "HTTP 503"}}}}}})
+				URL: "https://x.com/thsottiaux/status/2111492738025959922"}}}})
 	out := string(render(loadStatus(path, now)))
 	for _, want := range []string{`class="watch announced"`, `href="https://x.com/thsottiaux/status/2111492738025959922"`,
 		`rel="noopener noreferrer"`, `Reset announced <time datetime="2026-10-17T16:21:13&#43;00:00" data-f="moment">18:21</time>: “Landing &lt;b&gt;today&lt;/b&gt;”`,
-		`Limits paused until it lands, expected by <time datetime="2026-10-18T07:00:00&#43;00:00" data-f="moment">Sun 09:00</time> (00:00 in San Francisco).`,
-		`class="src down" title="codex-resets.com: HTTP 503"`, "apply it yourself when you want it"} {
+		`Limits paused until it lands, expected by <time datetime="2026-10-18T07:00:00&#43;00:00" data-f="moment">Sun 09:00</time> (00:00 in San Francisco).`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("reset watch line lacks %q", want)
 		}
 	}
-	quiet := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
-		Providers: []provider{{Name: "codex", Accounts: []account{{Account: "codex-plus", Enabled: true}}}}})
-	if strings.Contains(string(render(loadStatus(quiet, now))), `class="watch`) {
-		t.Fatal("no reset watch line when the watch is off")
+	if strings.Contains(out, `class="wsrc"`) {
+		t.Fatal("source dots only when sources are down")
+	}
+	down := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
+		Providers: []provider{{Name: "codex", Accounts: []account{{Account: "codex-plus", Enabled: true}},
+			ResetWatch: &watchView{State: "down", Label: "Reset watch: no source has answered for over an hour",
+				Sources: []watchSource{{Name: "codex-reset.com", State: "down", Title: "HTTP 503"}}}}}})
+	if out := string(render(loadStatus(down, now))); !strings.Contains(out, `class="src down" title="codex-reset.com: HTTP 503"`) {
+		t.Fatal("a down source is not shown")
+	}
+	for _, w := range []*watchView{nil, {State: "quiet"}} {
+		quiet := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
+			Providers: []provider{{Name: "codex", Accounts: []account{{Account: "codex-plus", Enabled: true}}, ResetWatch: w}}})
+		if strings.Contains(string(render(loadStatus(quiet, now))), `class="watch`) {
+			t.Fatal("no reset watch line when nothing is coming")
+		}
 	}
 }
 

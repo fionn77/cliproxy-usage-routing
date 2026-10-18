@@ -248,47 +248,42 @@ def _ago(iso: str | None, now: datetime) -> str:
 
 
 def watch_view(w: dict | None, now: datetime) -> dict | None:
-    """A provider's reset watch line for the page, or None when it is off.
+    """A provider's reset watch, or None when it is off.
 
-    Times come as ISO (`at`, `expected`, `banked_at`) for the page to show in
-    the viewer's zone, with server-zone text (`*_text`) as the fallback."""
+    The page and the card show a line only for what is still to come: a pending
+    announcement (`announced`), or a warning when every source has stopped
+    answering (`down`); `quiet` shows nothing. Times come as ISO (`at`,
+    `expected`) for the viewer's zone, with server-zone text as the fallback.
+    The *_key/*_text fields drive Home Assistant notifications."""
     if not w or not w.get("enabled"):
         return None
     pending, last, banked = w.get("pending"), w.get("latest_reset"), w.get("latest_banked")
-    sources = []
-    for src in w["sources"]:
-        state = "ok" if src["ok"] else "down" if src["down"] else "failing" if src["error"] else "waiting"
-        title = (src["error"] or "") if state != "ok" else f"answered {_ago(src['ok_at'], now)}" + (
-            f"; its own data from {_ago(src['fresh_at'], now)}" if src.get("fresh_at") else "")
-        if state != "ok" and src.get("ok_at"):
-            title += f"; last answered {_ago(src['ok_at'], now)}"
-        sources.append({"name": src["name"], "state": state, "title": title or "not checked yet"})
+    down = bool(w.get("down"))
 
     def fresh_news(event):
         # First seen after the sources were seeded, and recently: worth a notification.
         return bool(event and event.get("news") and event.get("first_seen")
                     and now - datetime.fromisoformat(event["first_seen"]) <= timedelta(hours=6))
 
-    shown = pending or last
     expected = (pending or {}).get("expected_by") or ""
-    view = {"state": "announced" if pending else "down" if w.get("down") else "quiet",
-            "label": "Reset announced" if pending else "Last reset" if last else "No reset recorded yet",
-            "at": shown["at"] if shown else "", "at_text": _moment(shown["at"], now) if shown else "",
-            "text": shown["text"] if shown else "", "url": (shown or {}).get("url") or "",
+    view = {"state": "announced" if pending else "down" if down else "quiet",
+            "label": "Reset announced" if pending else "Reset watch: no source has answered for over an hour"
+            if down else "",
+            "at": pending["at"] if pending else "", "at_text": _moment(pending["at"], now) if pending else "",
+            "text": pending["text"] if pending else "", "url": (pending or {}).get("url") or "",
             "effect": ("Limits paused until it lands" if w.get("pause_limits") else "Limits unchanged") if pending else "",
             "expected": expected, "expected_text": _moment(expected, now) if expected else "",
             "there": _there(expected, w.get("announcer_timezone")) if expected else "",
-            "warning": "No source has answered for over an hour." if w.get("down") else "",
-            "sources": sources,
-            "checked": f"checked {_ago(w.get('checked_at'), now)}" if w.get("checked_at") else "not checked yet",
+            "warning": "No reset source has answered for over an hour." if down and pending else "",
+            # Source dots only when they explain a problem.
+            "sources": [{"name": src["name"], "state": "down" if src["down"] else "failing" if src["error"] else "ok",
+                         "title": src["error"] or "answering"} for src in w["sources"]] if down else [],
             # For Home Assistant notifications.
-            "down": bool(w.get("down")), "pause_limits": bool(w.get("pause_limits")),
+            "down": down, "pause_limits": bool(w.get("pause_limits")),
             "pending_key": pending["key"] if pending else "", "pending_text": pending["text"] if pending else "",
             "expected_by": expected,
             "reset_key": last["key"] if fresh_news(last) else "", "reset_text": last["text"] if last else "",
             "banked_key": banked["key"] if fresh_news(banked) else "", "banked_text": banked["text"] if banked else ""}
-    if banked and now - datetime.fromisoformat(banked["at"]) <= timedelta(days=7):
-        view.update(banked_at=banked["at"], banked_at_text=_moment(banked["at"], now), banked_url=banked.get("url") or "")
     return view
 
 

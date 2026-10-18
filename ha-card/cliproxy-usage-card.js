@@ -11,7 +11,7 @@
  *   link: https://...                    # optional; default the status_url the controller publishes
  *   reset_watch: false                   # optional; hide the reset watch line (sensor.cliproxy_<provider>_reset_watch)
  */
-const VERSION = "1.4.0";
+const VERSION = "1.4.1";
 const ORDER = ["claude", "codex"];
 const PACE = {
   exhausted: ["Limit reached: no allowance left until this window resets", '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>'],
@@ -41,17 +41,16 @@ function moment(iso, now) {
   return clock(iso, now);
 }
 
-/* The reset watch line: an announced or the last reset, a recent banked one, source dots. */
+/* The reset watch line, only for what is still to come: an announced reset, or every source down. */
 function watchLine(w, now) {
   if (!w || !w.label) return "";
   const head = `${esc(w.label)}${w.at ? ` ${esc(moment(w.at, now))}` : ""}${w.text ? `: “${esc(w.text)}”` : ""}`;
   const detail = [w.effect ? `${esc(w.effect)}${w.expected ? `, expected by ${esc(moment(w.expected, now))} (${esc(w.there)})` : ""}.` : "",
     w.warning ? esc(w.warning) : ""].filter(Boolean).join(" ");
-  const banked = w.banked_at ? `<span class="wb">Banked reset ${esc(moment(w.banked_at, now))}: “${esc(w.banked_text)}” · apply it yourself when you want it</span>` : "";
   const link = (url, body) => (/^https:\/\//.test(url || "") ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>` : body);
   const dots = (w.sources || []).map((src) => `<span class="src ${esc(src.state)}" title="${esc(src.name)}: ${esc(src.state)}"><i></i>${esc(src.name)}</span>`).join("");
   return `<div class="watch ${esc(w.state)}"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">${link(w.url, head)}</span>${
-    detail ? ` <span class="wd">${detail}</span>` : ""}${banked}</div><div class="wsrc">${dots}</div></div>`;
+    detail ? ` <span class="wd">${detail}</span>` : ""}</div>${dots ? `<div class="wsrc">${dots}</div>` : ""}</div>`;
 }
 
 function until(iso, now) {
@@ -124,7 +123,6 @@ ha-card{padding:16px 16px 18px;font-size:14px;line-height:1.45}
 .watch.down{border-left:3px solid var(--critical)}
 .watch .wtext{flex:1 1 240px;min-width:0}.watch .wh{color:var(--ink)}
 .watch a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}
-.watch .wb{display:block;margin-top:2px}
 .wsrc{display:flex;gap:2px 10px;flex-wrap:wrap;font-size:11.5px}
 .src i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;background:#898781;vertical-align:1px}
 .src.ok i{background:#0ca30c}.src.failing i{background:#fab219}.src.down i{background:var(--critical)}
@@ -214,7 +212,7 @@ class CliproxyUsageCard extends HTMLElement {
         ? `<span class="bad">No account available${back && !["unknown", "unavailable"].includes(back.state) ? ` · back ${esc(clock(back.state, now))}` : ""}</span>`
         : routing && routing !== "none" ? `<span>New conversations start on ${esc(routing)}</span>` : "";
       const watch = hass.states[`sensor.cliproxy_${p}_reset_watch`];
-      const line = watch && !["off", "unknown", "unavailable"].includes(watch.state) && this.config.reset_watch !== false
+      const line = watch && ["announced", "down"].includes(watch.state) && this.config.reset_watch !== false
         ? watchLine({ ...watch.attributes, state: watch.state }, now) : "";
       return `<div class="prov" data-provider="${esc(p)}"><div class="ph"><b>${esc(cap(p))}</b>${note}</div>
 ${line}<div class="accts">${rows.map((a) => account(a, now)).join("")}</div></div>`;

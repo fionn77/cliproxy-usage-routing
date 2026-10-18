@@ -70,11 +70,12 @@ type provider struct {
 	ResetWatch        *watchView  `json:"reset_watch"`
 }
 
-// watchView is a provider's reset watch line: an announced or the last
-// reset, a recent banked one, and each tracker's health. Times are ISO for
-// the page script to show in the viewer's zone; *Text is the server's.
+// watchView is a provider's reset watch line, shown only for what is still to
+// come: an announced reset (State "announced") or every source down ("down").
+// Times are ISO for the page script to show in the viewer's zone; *Text is
+// the server's.
 type watchView struct {
-	State        string        `json:"state"` // announced | quiet | down
+	State        string        `json:"state"` // announced | down | quiet (not shown)
 	Label        string        `json:"label"`
 	At           string        `json:"at"`
 	AtText       string        `json:"at_text"`
@@ -85,11 +86,6 @@ type watchView struct {
 	ExpectedText string        `json:"expected_text"`
 	There        string        `json:"there"`
 	Warning      string        `json:"warning"`
-	BankedAt     string        `json:"banked_at"`
-	BankedAtText string        `json:"banked_at_text"`
-	BankedText   string        `json:"banked_text"`
-	BankedURL    string        `json:"banked_url"`
-	Checked      string        `json:"checked"`
 	Sources      []watchSource `json:"sources"`
 }
 
@@ -638,7 +634,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{if $.Stale}}<p class="warn">The last run is more than 15 minutes old; the controller may be stopped.</p>{{end}}
 {{range .Errors}}<p class="warn">{{.}}</p>{{end}}
 {{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note" title="New conversations start on the first account in the 5-hour list; the weekly list breaks ties. The next one takes over while it is under the 5-hour headroom, at its limit, used up or cooling down.">{{if .ManualOrder}}Your order · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
-{{with .ResetWatch}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} ({{.There}}){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}{{if .BankedAt}}<span class="wb">{{if .BankedURL}}<a href="{{.BankedURL}}" target="_blank" rel="noopener noreferrer">Banked reset {{template "time" (dict "ISO" .BankedAt "F" "moment" "Text" .BankedAtText)}}: “{{.BankedText}}”</a>{{else}}Banked reset {{template "time" (dict "ISO" .BankedAt "F" "moment" "Text" .BankedAtText)}}: “{{.BankedText}}”{{end}} · apply it yourself when you want it</span>{{end}}</div><div class="wsrc" title="Reset watch {{.Checked}}">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div></div>{{end}}
+{{with .ResetWatch}}{{if ne .State "quiet"}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} ({{.There}}){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}</div>{{if .Sources}}<div class="wsrc">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div>{{end}}</div>{{end}}{{end}}
 {{if and (gt (len .Accounts) 1) .Orders}}<div class="orders" data-choices="{{join .Choices}}">{{range .Orders}}{{$label := .Label}}<div class="olist" data-key="order-{{.Field}}" data-order-field="{{.Field}}"><div class="otitle"><span>{{.Label}}</span><span class="hint" hidden>drag to reorder · drop onto a row to share it</span></div><div class="tiers">{{range $i, $t := .Tiers}}<div class="tier{{if gt (len $t) 1}} shared{{end}}" data-key="place-{{inc $i}}"><span class="place">{{inc $i}}</span><div class="chips">{{range $t}}<span class="chip{{if .Chosen}} chosen{{end}}" data-key="{{.Account}}" data-account="{{.Account}}" tabindex="0" role="button" aria-label="{{.Account}}, place {{inc $i}} in the {{$label}} order; drag or press the up and down arrow keys to move"{{if .Chosen}} title="New conversations start here"{{end}}><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{{.Account}}{{with .State}} <small>{{.}}</small>{{end}}</span>{{end}}</div></div>{{end}}</div></div>{{end}}</div>{{end}}
 <div class="accts">{{range .Accounts}}
 <section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}">

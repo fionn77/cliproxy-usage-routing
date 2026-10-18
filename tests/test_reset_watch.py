@@ -433,8 +433,18 @@ class HomeAssistantSensor(unittest.TestCase):
         status = {"providers": [{"name": "codex", "accounts": [], "reset_watch": view}]}
         p = ha.model(status)["codex"]
         self.assertEqual((p["reset_watch"]["state"], p["reset_watch"]["there"], p["reset_watch"]["sources"]),
-                         ("announced", "00:00 in San Francisco", [{"name": "codex-reset.com", "state": "ok"}]))
+                         ("announced", "00:00 in San Francisco", []))   # dots only when sources are down
         config = ha.discovery(ha.model(status))["homeassistant/sensor/cliproxy_codex/reset_watch/config"]
         self.assertEqual((config["options"], config["json_attributes_topic"]),
                          (ha.WATCH_STATES, "cliproxy/usage/provider/codex"))
         self.assertIsNone(ha.model({"providers": [{"name": "codex", "accounts": []}]})["codex"]["reset_watch"])
+
+    def test_quiet_shows_nothing_but_still_notifies(self):
+        last = {"key": "reset:x2", "kind": "reset", "at": T.isoformat(), "text": "Done", "url": "",
+                "news": True, "first_seen": T.isoformat()}
+        w = {"enabled": True, "sources": [], "latest_reset": last, "down": False}
+        view = status_page.watch_view(w, T)
+        self.assertEqual((view["state"], view["label"], view["reset_key"]), ("quiet", "", "reset:x2"))
+        down = status_page.watch_view({**w, "down": True, "sources": [
+            {"name": "a", "down": True, "error": "HTTP 503", "ok_at": None, "fresh_at": None}]}, T)
+        self.assertEqual((down["state"], down["sources"]), ("down", [{"name": "a", "state": "down", "title": "HTTP 503"}]))

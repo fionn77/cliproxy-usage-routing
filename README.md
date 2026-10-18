@@ -217,12 +217,13 @@ community trackers that follow those accounts. It is **off** by default
   Home Assistant notifies on an announcement, a reset, a banked reset (apply
   it yourself) and when no source of a provider has answered for an hour;
   `sensor.cliproxy_<provider>_reset_watch` (announced, quiet, down, off)
-  carries the page's reset line, which the card (1.4.0+) shows above each
-  provider's accounts (`reset_watch: false` hides it).
-- **The page** shows a line per provider: the pending announcement or the
-  last reset (linked to the post), a banked reset from the last week, and a
-  dot per source (green answering, amber failing, red down for an hour; hover
-  for details).
+  carries the page's reset line, which the card (1.4.1+) shows above each
+  provider's accounts in the same cases (`reset_watch: false` hides it).
+- **The page** shows a line above a provider's accounts only for what is
+  still to come: a pending announcement (linked to the post), or a warning
+  with a dot per source when none has answered for an hour. Past and banked
+  resets are not shown (`cliproxy-usage resets` lists them; banked resets
+  notify).
 - **Trust.** The trackers are hobby sites. A post's scope (all users, one
   plan) is shown but not checked against your plan. A source's first answer
   only seeds history, so old posts never notify. State: `reset-watch.json`
