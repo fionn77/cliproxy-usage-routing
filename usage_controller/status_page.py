@@ -14,6 +14,7 @@ import os
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import localtime
@@ -107,13 +108,18 @@ def _input(before: str, field: str, value: int, low: int, high: int, after: str)
             "after": after, "default": default}
 
 
-def _watch_sources(watch: dict) -> str:
-    """'Codex from a.com, b.com · Claude from c.com', the trackers checked."""
-    parts = []
-    for provider in ("codex", "claude"):
-        names = [s["name"] for s in reset_watch.sources_for(watch, provider)]
-        parts.append(f"{provider.capitalize()} from {', '.join(names) or 'no source'}")
-    return " · ".join(parts)
+def _watch_sources(watch: dict) -> list[dict]:
+    """The trackers checked, per provider: [{provider, off, sites: [{name, url}]}]."""
+    known = ["codex", "claude"]
+    providers = known + sorted(set(watch.get("sources") or {}) - set(known))
+    out = []
+    for provider in providers:
+        sites = [{"name": s["name"], "url": "{0.scheme}://{0.netloc}/".format(urlsplit(s["url"]))}
+                 for s in reset_watch.sources_for(watch, provider)]
+        if sites:
+            out.append({"provider": provider.capitalize(), "sites": sites,
+                        "off": not (watch.get("check_minutes") or {}).get(provider)})
+    return out
 
 
 def options(policy: dict) -> list[dict]:
@@ -142,7 +148,8 @@ def options(policy: dict) -> list[dict]:
          "detail": "Checks public trackers for early resets announced on X.",
          "inputs": [_input("Check Codex every", "reset_watch_codex_minutes", watch["check_minutes"].get("codex", 0), 0, 60, "min"),
                     _input("Claude every", "reset_watch_claude_minutes", watch["check_minutes"].get("claude", 0), 0, 60, "min")],
-         "note": f"{_watch_sources(watch)}. 0 skips a provider; change sources on Plugins page → usage-routing."},
+         "sources": _watch_sources(watch),
+         "note": "0 skips a provider. Change sites on Plugins page → usage-routing."},
         {"field": "reset_watch_spend_reserve", "label": "Spend held-back usage before a reset",
          "on": watch["spend_reserve"],
          "detail": f"When Codex or Claude announces a reset for everyone, your account limits pause until it "

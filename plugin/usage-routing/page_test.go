@@ -292,3 +292,22 @@ func TestBankedResetLineAndButton(t *testing.T) {
 		t.Fatal("an account without banked resets shows a banked line")
 	}
 }
+
+func TestRuleListsItsSitesPerProvider(t *testing.T) {
+	now := time.Date(2026, 10, 18, 17, 0, 0, 0, time.UTC)
+	var o option
+	if err := json.Unmarshal([]byte(`{"field":"reset_watch","label":"Reset watch","on":true,
+		"inputs":[{"before":"Check Codex every","field":"reset_watch_codex_minutes","value":2,"min":0,"max":60,"after":"min"}],
+		"sources":[{"provider":"Codex","off":false,"sites":[{"name":"codex-reset.com","url":"https://codex-reset.com/"}]},
+		           {"provider":"Claude","off":true,"sites":[{"name":"clauderesets.com","url":"https://clauderesets.com/"}]}],
+		"note":"0 skips a provider."}`), &o); err != nil {
+		t.Fatal(err)
+	}
+	out := string(render(loadStatus(writeStatus(t, status{At: now.Format(time.RFC3339Nano), Options: []option{o}}), now)))
+	for _, want := range []string{`<div class="site-group"><span class="who">Codex</span><a href="https://codex-reset.com/" target="_blank" rel="noopener noreferrer">codex-reset.com</a></div>`,
+		`<div class="site-group off"><span class="who">Claude · off</span>`, `</div></div><p>0 skips a provider.</p>`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("rule card lacks %q", want)
+		}
+	}
+}

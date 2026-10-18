@@ -33,8 +33,20 @@ type option struct {
 	Label  string        `json:"label"`
 	On     bool          `json:"on"`
 	Detail string        `json:"detail"`
-	Inputs []optionInput `json:"inputs"`
-	Note   string        `json:"note"`
+	Inputs  []optionInput   `json:"inputs"`
+	Sources []optionSources `json:"sources"`
+	Note    string          `json:"note"`
+}
+
+// optionSources lists the sites a rule reads for one provider, e.g. the
+// reset trackers; Off when that provider is not being checked.
+type optionSources struct {
+	Provider string `json:"provider"`
+	Off      bool   `json:"off"`
+	Sites    []struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	} `json:"sites"`
 }
 
 // optionInput is a number field inside a rule's sentence, e.g. the 5-hour
@@ -509,7 +521,13 @@ form.setting .actions:not(:has(button:not([hidden]))){display:none}
 form.setting button.reset{display:inline-flex;align-items:center;gap:5px;margin:0;color:var(--ink2)}
 form.setting button.reset svg{width:12px;height:12px}
 form.setting button:hover{border-color:var(--accent)}
-.rule form.setting+p{margin-top:6px;font-size:12px}
+.rule form.setting+p,.rule .sites+p{margin-top:6px;font-size:12px}
+.sites{display:grid;gap:6px;margin-top:8px}
+.site-group{border:1px solid var(--line);border-radius:8px;padding:6px 8px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:12px}
+.site-group .who{flex-basis:100%;font-weight:600;color:var(--ink2)}
+.site-group a{color:var(--ink);text-decoration:none;background:var(--control);border:1px solid var(--control-border);border-radius:999px;padding:1px 8px}
+.site-group a:hover{border-color:var(--accent)}
+.site-group.off{opacity:.6}
 .watch{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 12px;margin:0 0 12px;font-size:13px;color:var(--ink2)}
 .watch .bell{width:16px;height:16px;flex:none;color:var(--muted)}
 .watch.announced{border-color:var(--accent);background:var(--accent-wash)}.watch.announced .bell{color:var(--accent)}.watch.announced .wh{color:var(--ink);font-weight:600}
@@ -674,7 +692,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{if or .Stopped (not .Enabled) .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if not .Enabled}}<span>Disabled</span>{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
 </section>{{end}}</div></div>{{end}}
 <details id="routing-settings" class="routing-settings"><summary>Routing settings <span class="settings-hint">Account selection and switching rules</span></summary>
-<div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{with .Note}}<p>{{.}}</p>{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>
+<div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{with .Sources}}<div class="sites">{{range .}}<div class="site-group{{if .Off}} off{{end}}"><span class="who">{{.Provider}}{{if .Off}} · off{{end}}</span>{{range .Sites}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}</div>{{end}}</div>{{end}}{{with .Note}}<p>{{.}}</p>{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>
 </details>
 <details id="table-view"><summary>Table view</summary>{{range .Providers}}<div class="wrap" data-key="{{.Name}}"><table><caption class="sub" style="text-align:left;text-transform:capitalize">{{.Name}}</caption>
 <tr><th>Account</th><th class="r">Limit</th><th class="r">Priority</th><th>Class</th><th class="r">5h left</th><th>5h resets</th><th class="r">Week left</th><th>Week resets</th><th>5h pace</th><th>Weekly pace</th><th>Why</th></tr>
