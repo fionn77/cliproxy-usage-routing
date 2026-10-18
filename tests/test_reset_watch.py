@@ -448,3 +448,51 @@ class HomeAssistantSensor(unittest.TestCase):
         down = status_page.watch_view({**w, "down": True, "sources": [
             {"name": "a", "down": True, "error": "HTTP 503", "ok_at": None, "fresh_at": None}]}, T)
         self.assertEqual((down["state"], down["sources"]), ("down", [{"name": "a", "state": "down", "title": "HTTP 503"}]))
+
+
+class SourceHealth(unittest.TestCase):
+    """Each source on its own: down, stale (own refresh time stopped) or behind."""
+
+    def setUp(self):
+        self.policy = watch_policy(sources={"codex": "codex-reset.com, codex-resets.com", "claude": ""})
+
+    def summary(self, table, now):
+        return rw.summarize(self.policy, {"sources": {"codex": table}}, {}, now)["codex"]
+
+    def ok(self, **extra):
+        return {"ok_at": T.isoformat(), "error": None, "failing_since": None, **extra}
+
+    def test_down_stale_behind_and_fine(self):
+        fine = self.summary({"codex-reset.com": self.ok(fresh_at=T.isoformat(), newest_reset="2026-10-17T20:41:00+00:00"),
+                             "codex-resets.com": self.ok(newest_reset="2026-10-17T21:12:00+00:00")}, T)
+        self.assertEqual([s["problem"] for s in fine["sources"]], [None, None])
+        stale = self.summary({"codex-reset.com": self.ok(fresh_at=(T - timedelta(minutes=61)).isoformat()),
+                              "codex-resets.com": self.ok(fresh_at=(T - timedelta(days=3)).isoformat())}, T)
+        self.assertEqual([s["problem"] for s in stale["sources"]], ["stale", None])   # only where it refreshes itself
+        behind = self.summary({"codex-reset.com": self.ok(newest_reset="2026-10-20T10:00:00+00:00"),
+                               "codex-resets.com": self.ok(newest_reset="2026-10-17T21:12:00+00:00")},
+                              datetime(2026, 10, 21, 12, 0, tzinfo=timezone.utc))
+        self.assertEqual([s["problem"] for s in behind["sources"]], [None, "behind"])
+        self.assertIn("may no longer be maintained", behind["sources"][1]["problem_text"])
+        down = self.summary({"codex-reset.com": {"error": "HTTP 503", "failing_since": (T - timedelta(minutes=61)).isoformat()},
+                             "codex-resets.com": self.ok()}, T)
+        self.assertEqual((down["sources"][0]["problem"], down["down"]), ("down", False))
+
+    def test_a_fresh_reset_does_not_count_as_behind_yet(self):
+        recent = self.summary({"codex-reset.com": self.ok(newest_reset=(T - timedelta(hours=2)).isoformat()),
+                               "codex-resets.com": self.ok(newest_reset="2026-10-15T06:28:00+00:00")}, T)
+        self.assertEqual([s["problem"] for s in recent["sources"]], [None, None])
+
+    def test_page_line_and_notifications(self):
+        w = self.summary({"codex-reset.com": {"error": "HTTP 503", "failing_since": (T - timedelta(hours=2)).isoformat()},
+                          "codex-resets.com": self.ok()}, T)
+        view = status_page.watch_view(w, T)
+        self.assertEqual(view["state"], "degraded")
+        self.assertTrue(view["label"].startswith("Reset watch: codex-reset.com has not answered since"))
+        self.assertEqual([s["state"] for s in view["sources"]], ["down", "ok"])
+        notes = ha.reset_events("codex", T, view, {"problems": []})
+        self.assertEqual([(n["kind"], n["title"]) for n in notes],
+                         [("reset_source_problem", "Reset watch: codex-reset.com is not answering")])
+        back = ha.reset_events("codex", T, {**view, "problems": [], "state": "quiet"}, view)
+        self.assertEqual([n["kind"] for n in back], ["reset_source_ok"])
+        self.assertEqual(ha.reset_events("codex", T, view, view), [])

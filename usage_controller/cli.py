@@ -494,10 +494,12 @@ def cmd_resets(args, policy):
         minutes = cfg["check_minutes"].get(provider, 0)
         print(f"\n{provider}: checked every {minutes} min" if minutes else f"\n{provider}: not watched")
         for src in w["sources"]:
-            mark = "ok" if src["ok"] else ("DOWN" if src["down"] else "failing" if src["error"] else "waiting")
+            mark = (src.get("problem") or "").upper() or ("ok" if src["ok"] else "failing" if src["error"] else "waiting")
             detail = f"answered {_ago(src['ok_at'], now)}" + (f", its data from {_ago(src['fresh_at'], now)}"
                                                                 if src["fresh_at"] else "")
             print(f"  {mark:<8}{src['name']:<22}{detail}{'; ' + src['error'] if src['error'] else ''}")
+            if src.get("problem_text"):
+                print(f"          {src['problem_text']}")
         if w["pending"]:
             print(f"  announced: {_event_line(w['pending'], now)}")
             print(f"    limits {'paused' if w['pause_limits'] else 'unchanged'} until it lands"

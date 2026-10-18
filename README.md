@@ -219,9 +219,15 @@ community trackers that follow those accounts. It is **off** by default
   `sensor.cliproxy_<provider>_reset_watch` (announced, quiet, down, off)
   carries the page's reset line, which the card (1.4.1+) shows above each
   provider's accounts in the same cases (`reset_watch: false` hides it).
+- **Source health**, per source: *down* (no usable answer for an hour; a
+  changed format counts), *stale* (its own refresh time stopped moving, for
+  sources that refresh themselves: `stale_minutes` in the catalog, 60 for
+  codex-reset.com) or *behind* (another source reported a reset over a day
+  ago that it still lacks, more than 6 hours from anything of its own: it may
+  no longer be maintained). Each change notifies, and so does recovery.
 - **The page** shows a line above a provider's accounts only for what is
-  still to come: a pending announcement (linked to the post), or a warning
-  with a dot per source when none has answered for an hour. Past and banked
+  still to come or needs fixing: a pending announcement (linked to the post),
+  or a warning with a dot per source when a source is down, stale or behind. Past and banked
   resets are not shown (`cliproxy-usage resets` lists them; banked resets
   notify).
 - **Trust.** The trackers are hobby sites. A post's scope (all users, one

@@ -46,8 +46,9 @@ STATUSES = ["available", "cooling", "paused", "used_up", "off"]
 # what the card's reset line shows. Volatile text ("checked 2 min ago") stays out.
 RESET_KEYS = ("pending_key", "pending_text", "expected_by", "pause_limits", "reset_key", "reset_text",
               "banked_key", "banked_text", "down",
-              "state", "label", "at", "text", "url", "effect", "expected", "there", "warning")
-WATCH_STATES = ["announced", "quiet", "down", "off"]
+              "state", "label", "at", "text", "url", "effect", "expected", "there", "warning", "problems")
+WATCH_STATES = ["announced", "quiet", "degraded", "down", "off"]
+PROBLEMS = {"down": "is not answering", "stale": "has stopped updating", "behind": "is falling behind"}
 BLOCKED = {"paused", "used_up"}
 # The Usage routing page as reachable from the phone (optional): the card's
 # header link and the notification tap target.
@@ -290,6 +291,18 @@ def reset_events(provider: str, now: datetime, new: dict | None, old: dict | Non
         out.append(_event("reset_banked", f"{label} banked reset available", f"“{new['banked_text']}” Nothing "
                           "changes until you apply it in the provider's usage settings; apply it when you want it.",
                           tag, provider=provider))
+    if new:
+        was = {p["name"]: p["problem"] for p in old.get("problems") or []}
+        now_ = {p["name"]: p for p in new.get("problems") or []}
+        for name, p in now_.items():
+            if was.get(name) != p["problem"]:
+                out.append(_event("reset_source_problem", f"Reset watch: {name} {PROBLEMS.get(p['problem'], 'has a problem')}",
+                                  f"{p['text']}. Replace it under Plugins → usage-routing if it does not recover.",
+                                  f"{tag}-{slug(name)}", provider=provider))
+        for name in was:
+            if name not in now_:
+                out.append(_event("reset_source_ok", f"Reset watch: {name} working again", "It answers and is up to date.",
+                                  f"{tag}-{slug(name)}", provider=provider))
     if new.get("down") and not old.get("down"):
         out.append(_event("reset_watch_down", f"{label} reset watch: no source answering",
                           "No tracker has answered for over an hour; see the Usage routing page.", tag,

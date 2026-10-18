@@ -75,7 +75,7 @@ type provider struct {
 // Times are ISO for the page script to show in the viewer's zone; *Text is
 // the server's.
 type watchView struct {
-	State        string        `json:"state"` // announced | down | quiet (not shown)
+	State        string        `json:"state"` // announced | down | degraded | quiet (not shown)
 	Label        string        `json:"label"`
 	At           string        `json:"at"`
 	AtText       string        `json:"at_text"`
@@ -513,7 +513,7 @@ form.setting button:hover{border-color:var(--accent)}
 .watch{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 12px;margin:0 0 12px;font-size:13px;color:var(--ink2)}
 .watch .bell{width:16px;height:16px;flex:none;color:var(--muted)}
 .watch.announced{border-color:var(--accent);background:var(--accent-wash)}.watch.announced .bell{color:var(--accent)}.watch.announced .wh{color:var(--ink);font-weight:600}
-.watch.down{border-left:3px solid var(--critical)}
+.watch.down{border-left:3px solid var(--critical)}.watch.degraded{border-left:3px solid var(--warning)}
 .watch .wtext{flex:1 1 300px;min-width:0}
 .watch a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}.watch a:hover{text-decoration-color:currentColor}
 .watch .wd{color:var(--muted)}.watch .wb{display:block;color:var(--muted);margin-top:2px}

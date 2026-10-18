@@ -250,9 +250,9 @@ def _ago(iso: str | None, now: datetime) -> str:
 def watch_view(w: dict | None, now: datetime) -> dict | None:
     """A provider's reset watch, or None when it is off.
 
-    The page and the card show a line only for what is still to come: a pending
-    announcement (`announced`), or a warning when every source has stopped
-    answering (`down`); `quiet` shows nothing. Times come as ISO (`at`,
+    The page and the card show a line only for what is still to come or needs
+    fixing: a pending announcement (`announced`), every source down (`down`) or
+    one source down, stale or behind (`degraded`); `quiet` shows nothing. Times come as ISO (`at`,
     `expected`) for the viewer's zone, with server-zone text as the fallback.
     The *_key/*_text fields drive Home Assistant notifications."""
     if not w or not w.get("enabled"):
@@ -266,9 +266,11 @@ def watch_view(w: dict | None, now: datetime) -> dict | None:
                     and now - datetime.fromisoformat(event["first_seen"]) <= timedelta(hours=6))
 
     expected = (pending or {}).get("expected_by") or ""
-    view = {"state": "announced" if pending else "down" if down else "quiet",
+    problems = [{"name": src["name"], "problem": src["problem"], "text": src["problem_text"]}
+                for src in w["sources"] if src.get("problem")]
+    view = {"state": "announced" if pending else "down" if down else "degraded" if problems else "quiet",
             "label": "Reset announced" if pending else "Reset watch: no source has answered for over an hour"
-            if down else "",
+            if down else ("Reset watch: " + "; ".join(p["text"] for p in problems)) if problems else "",
             "at": pending["at"] if pending else "", "at_text": _moment(pending["at"], now) if pending else "",
             "text": pending["text"] if pending else "", "url": (pending or {}).get("url") or "",
             "effect": ("Limits paused until it lands" if w.get("pause_limits") else "Limits unchanged") if pending else "",
@@ -276,8 +278,12 @@ def watch_view(w: dict | None, now: datetime) -> dict | None:
             "there": _there(expected, w.get("announcer_timezone")) if expected else "",
             "warning": "No reset source has answered for over an hour." if down and pending else "",
             # Source dots only when they explain a problem.
-            "sources": [{"name": src["name"], "state": "down" if src["down"] else "failing" if src["error"] else "ok",
-                         "title": src["error"] or "answering"} for src in w["sources"]] if down else [],
+            "sources": [{"name": src["name"],
+                         "state": "down" if src["down"] else "failing" if src["error"] or src.get("problem") else "ok",
+                         "title": src.get("problem_text") or src["error"] or "answering"}
+                        for src in w["sources"]] if down or problems else [],
+            # Per-source problems, for notifications.
+            "problems": problems,
             # For Home Assistant notifications.
             "down": down, "pause_limits": bool(w.get("pause_limits")),
             "pending_key": pending["key"] if pending else "", "pending_text": pending["text"] if pending else "",

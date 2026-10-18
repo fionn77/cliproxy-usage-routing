@@ -56,6 +56,11 @@ KEEP_DAYS = 120
 # A source is reported down after failing this long; one that has never
 # answered counts from its first attempt.
 DOWN_AFTER = timedelta(hours=1)
+# A source is behind when another one has reported a reset this long ago that
+# it lacks (nothing of its own within BEHIND_MATCH of it): still answering, but
+# no longer kept up to date.
+BEHIND_AFTER = timedelta(hours=24)
+BEHIND_MATCH = timedelta(hours=6)
 # An announcement whose expected time has passed stays pending this much longer.
 EXPECTED_GRACE = timedelta(hours=2)
 # A drop in a provider's own usage this long before an announcement still counts as its landing.
@@ -124,7 +129,10 @@ FORMATS = {
 
 # Built-in sources. `provider` "*" fills {provider} in the URL.
 CATALOG = {
-    "codex-reset.com": {"provider": "codex", "url": "https://codex-reset.com/api/feed", "format": "codex-reset"},
+    # stale_minutes: the source's own refresh time (format "fresh") may lag this
+    # long before it counts as stale; only for sources that refresh on their own.
+    "codex-reset.com": {"provider": "codex", "url": "https://codex-reset.com/api/feed", "format": "codex-reset",
+                        "stale_minutes": 60},
     "codex-resets.com": {"provider": "codex", "url": "https://codex-resets.com/api/v1/status", "format": "resets-api"},
     "clauderesets.com": {"provider": "claude", "url": "https://clauderesets.com/api/v1/status", "format": "clauderesets"},
     "claude-reset.com": {"provider": "claude", "url": "https://claude-reset.com/api/v1/status", "format": "resets-api"},
@@ -238,7 +246,7 @@ def resolve(cfg: dict, provider: str, spec: str) -> dict:
         if entry.get("provider") not in (provider, "*", None):
             return {"name": spec, "error": f"{spec} tracks {entry['provider']}, not {provider}"}
     return {"name": name, "url": entry["url"].replace("{provider}", provider),
-            "format": entry.get("format"), "filter": entry.get("filter")}
+            "format": entry.get("format"), "filter": entry.get("filter"), "stale_minutes": entry.get("stale_minutes")}
 
 
 def sources_for(cfg: dict, provider: str) -> list[dict]:
@@ -534,8 +542,10 @@ def check(policy: dict, state: dict, now: datetime, force: bool = False, fetcher
             health["failing_since"] = health.get("failing_since") or now.isoformat()
             continue
         events, fresh, fmt = parsed
+        resets = [t for t in (parse_time(e.get("at")) for e in events if e.get("kind") == "reset") if t]
         health.update({"ok_at": now.isoformat(), "error": None, "failing_since": None,
-                       "fresh_at": fresh, "format": fmt, "events": len(events)})
+                       "fresh_at": fresh, "format": fmt, "events": len(events),
+                       "newest_reset": max(resets).isoformat() if resets else None})
         new = merge(state, provider, source["name"], events, now)
         if new:
             found.setdefault(provider, []).extend(new)
@@ -590,6 +600,26 @@ def landed(old_cache: dict, accounts, now: datetime) -> set[str]:
     return out
 
 
+def source_problem(entry: dict, source: dict, health: dict, table: dict, now: datetime) -> tuple:
+    """(problem, text) for one source: down (no usable answer for DOWN_AFTER;
+    a changed format counts), stale (its own refresh time stopped moving) or
+    behind (misses a reset another source reported over a day ago); else (None, "")."""
+    if entry["down"]:
+        since = parse_time(health.get("failing_since"))
+        return "down", f"{entry['name']} has not answered since {since:%Y-%m-%d %H:%M} UTC ({entry['error']})"
+    fresh, limit = parse_time(health.get("fresh_at")), source.get("stale_minutes")
+    if entry["ok"] and limit and fresh and now - fresh > timedelta(minutes=limit):
+        return "stale", f"{entry['name']} answers but its data has not updated since {fresh:%Y-%m-%d %H:%M} UTC"
+    mine = parse_time(health.get("newest_reset"))
+    if entry["ok"] and mine:
+        for name, other in table.items():
+            theirs = parse_time(other.get("newest_reset"))
+            if name != entry["name"] and theirs and now - theirs > BEHIND_AFTER and theirs - mine > BEHIND_MATCH:
+                return "behind", (f"{entry['name']} still lacks the reset {name} reported on "
+                                  f"{theirs:%Y-%m-%d %H:%M} UTC; it may no longer be maintained")
+    return None, ""
+
+
 def summarize(policy: dict, state: dict, landed_at: dict, now: datetime) -> dict:
     """Per provider: pending announcement, latest reset and banked offer, source health."""
     cfg = policy["rules"]["reset_watch"]
@@ -616,15 +646,18 @@ def summarize(policy: dict, state: dict, landed_at: dict, now: datetime) -> dict
             else:
                 pending = event
             break
+        table = state.get("sources", {}).get(provider, {})
         sources = []
         for source in sources_for(cfg, provider):
-            health = state.get("sources", {}).get(provider, {}).get(source["name"], {})
+            health = table.get(source["name"], {})
             failing = parse_time(health.get("failing_since"))
-            sources.append({"name": source["name"], "url": source.get("url", ""),
-                            "ok": bool(health.get("ok_at")) and not health.get("error"),
-                            "checked_at": health.get("checked_at"), "ok_at": health.get("ok_at"),
-                            "fresh_at": health.get("fresh_at"), "error": health.get("error") or source.get("error"),
-                            "down": bool(failing and now - failing >= DOWN_AFTER)})
+            entry = {"name": source["name"], "url": source.get("url", ""),
+                     "ok": bool(health.get("ok_at")) and not health.get("error"),
+                     "checked_at": health.get("checked_at"), "ok_at": health.get("ok_at"),
+                     "fresh_at": health.get("fresh_at"), "error": health.get("error") or source.get("error"),
+                     "down": bool(failing and now - failing >= DOWN_AFTER)}
+            entry["problem"], entry["problem_text"] = source_problem(entry, source, health, table, now)
+            sources.append(entry)
         enabled = bool(cfg.get("enabled")) and bool((cfg.get("check_minutes") or {}).get(provider)) and bool(sources)
         out[provider] = {
             "enabled": enabled,
