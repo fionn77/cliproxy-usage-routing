@@ -80,6 +80,8 @@ type provider struct {
 	ManualOrder       bool        `json:"manual_order"`
 	OrderMode         string      `json:"order_mode"` // strict | preferred
 	OrderModeField    string      `json:"order_mode_field"`
+	ExampleFirst      string      `json:"example_first"` // names for the Strict/Preferred hover examples
+	ExampleOther      string      `json:"example_other"`
 	Orders            []orderList `json:"orders"`
 	ResetWatch        *watchView  `json:"reset_watch"`
 }
@@ -274,6 +276,10 @@ func width(p *float64) int {
 // sessionStorage for the tab). The page itself stays unauthenticated and
 // read-only without a key. The dashboard obfuscates its stored login with the
 // XOR scheme below; if a dashboard update changes it, the page asks for the key.
+// Undo/redo: each settings save remembers the values it replaced (from the
+// page's config); kept per browser tab. Requests (usage refresh, banked
+// resets, renames) are not undoable. No JS comments inside: html/template
+// strips them, and the CSP hash covers the script as written.
 const pageScript = `(function(){
 var themeMedia=matchMedia('(prefers-color-scheme: dark)'),themeHost=null;
 try{if(parent!==window){themeHost=parent.document.documentElement;}}catch(e){}
@@ -345,12 +351,43 @@ var b=atob(raw.slice(9)),o=new Uint8Array(b.length);for(var i=0;i<b.length;i++){
 var s=JSON.parse(txt);return (s&&s.state&&s.state.managementKey)||null;}catch(e){return null;}}
 function key(){return sessionStorage.getItem(KEY)||dashKey();}
 function askKey(note){keyForm.hidden=false;say(note||'Enter the management key to save changes.',!!note);keyForm.querySelector('input').focus();}
-function save(values,done){var k=key();if(!k){pending={values:values,done:done};askKey();return;}
-busy++;var savedRevision=++revision;say('Saving...');
+var EDITS_KEY='usage-routing-edits',ONCE={usage_refresh_request:1,banked_reset_request:1,rename_account:1};
+var undoBtn=document.getElementById('undo'),redoBtn=document.getElementById('redo'),edits=loadEdits();
+function loadEdits(){try{var h=JSON.parse(sessionStorage.getItem(EDITS_KEY)||'');if(h&&Array.isArray(h.undo)&&Array.isArray(h.redo)){return h;}}catch(e){}return {undo:[],redo:[]};}
+function currentConfig(){try{return JSON.parse(document.getElementById('status-content').dataset.config||'{}');}catch(e){return {};}}
+var NAMES={controller:'Controller',usage_refresh_seconds:'Usage updates',expiring_weekly_first:'Expiring weekly first',five_hour_headroom:'5-hour headroom',
+five_hour_min_remaining_pct:'5-hour headroom %',five_hour_reset_grace_minutes:'5-hour headroom grace',anti_flapping:'Anti-flapping',anti_flapping_margin_pct:'Anti-flapping margin',
+anti_flapping_min_interval_minutes:'Anti-flapping interval',reset_overrides:'Reset overrides',reset_watch:'Reset watch',reset_watch_spend_reserve:'Spend held-back usage',
+reset_watch_codex_minutes:'Reset watch: Codex checks',reset_watch_claude_minutes:'Reset watch: Claude checks'};
+function cap(t){return t.charAt(0).toUpperCase()+t.slice(1);}
+function describe(values){var f=Object.keys(values),m;
+if(f.length===2&&/^first_choice_/.test(f[0])&&/^weekly_choice_/.test(f[1])&&!values[f[0]]&&!values[f[1]]){return cap(f[0].slice(13))+': automatic order';}
+return f.map(function(k){
+if((m=/^order_mode_(.+)$/.exec(k))){return cap(m[1])+' order: '+cap(String(values[k]));}
+if((m=/^first_choice_(.+)$/.exec(k))){return cap(m[1])+' 5-hour order';}
+if((m=/^weekly_choice_(.+)$/.exec(k))){return cap(m[1])+' weekly order';}
+if((m=/^limit_(.+?)_(five_hour|weekly)(_pct)?$/.exec(k))){return m[1].replace(/_/g,'-')+' '+(m[2]==='five_hour'?'5-hour':'weekly')+' limit';}
+return NAMES[k]||cap(k.replace(/_/g,' '));}).filter(function(t,i,a){return a.indexOf(t)===i;}).join(', ');}
+function showEdits(){var u=edits.undo[edits.undo.length-1],r=edits.redo[edits.redo.length-1];
+undoBtn.disabled=!u;redoBtn.disabled=!r;undoBtn.title=u?'Undo: '+u.label+' (Ctrl+Z)':'Nothing to undo';redoBtn.title=r?'Redo: '+r.label+' (Ctrl+Shift+Z)':'Nothing to redo';
+try{sessionStorage.setItem(EDITS_KEY,JSON.stringify(edits));}catch(e){}}
+function remember(values,mode){if(mode==='undo'){edits.redo.push(edits.undo.pop());}else if(mode==='redo'){edits.undo.push(edits.redo.pop());}
+else{var cfg=currentConfig(),before={},changed=false;
+for(var f in values){if(ONCE[f]||!(f in cfg)){return;}before[f]=cfg[f];if(String(cfg[f])!==String(values[f])){changed=true;}}
+if(!changed){return;}edits.undo.push({label:describe(values),before:before,after:values});edits.undo=edits.undo.slice(-50);edits.redo=[];}
+showEdits();}
+function step(mode){var stack=mode==='undo'?edits.undo:edits.redo,entry=stack[stack.length-1];if(!entry||busy){return;}
+save(mode==='undo'?entry.before:entry.after,null,mode);}
+undoBtn.addEventListener('click',function(){step('undo');});redoBtn.addEventListener('click',function(){step('redo');});
+document.addEventListener('keydown',function(e){if(!(e.ctrlKey||e.metaKey)||e.altKey||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||!keyForm.hidden){return;}
+var k=e.key.toLowerCase();if(k==='z'&&!e.shiftKey){e.preventDefault();step('undo');}else if(k==='y'||(k==='z'&&e.shiftKey)){e.preventDefault();step('redo');}});
+showEdits();
+function save(values,done,mode){var k=key();if(!k){pending={values:values,done:done,mode:mode};askKey();return;}
+busy++;var savedRevision=++revision;say(mode==='undo'?'Undoing...':mode==='redo'?'Redoing...':'Saving...');
 fetch(API,{method:'PATCH',credentials:'omit',headers:{'Authorization':'Bearer '+k,'Content-Type':'application/json'},body:JSON.stringify(values)}).then(function(r){
-busy--;if(r.status===401||r.status===403){sessionStorage.removeItem(KEY);pending={values:values,done:done};askKey('The management key was rejected. Enter it to save.');return;}
+busy--;if(r.status===401||r.status===403){sessionStorage.removeItem(KEY);pending={values:values,done:done,mode:mode};askKey('The management key was rejected. Enter it to save.');return;}
 if(!r.ok){say('Save failed: HTTP '+r.status,true);return;}
-if(revision!==savedRevision){return;}if(done){done();}say('Saved. Applying…');confirmApplied(values,savedRevision);
+remember(values,mode);if(revision!==savedRevision){return;}if(done){done();}say((mode==='undo'?'Undone':mode==='redo'?'Redone':'Saved')+'. Applying…');confirmApplied(values,savedRevision);
 },function(e){busy--;say('Save failed: '+e.message,true);});}
 async function confirmApplied(values,savedRevision){confirming++;var banked=values.banked_reset_request,until=Date.now()+(banked?60000:15000);
 try{while(revision===savedRevision&&Date.now()<until){if(await refresh(values)){if(revision===savedRevision){
@@ -358,7 +395,7 @@ var out=banked&&document.querySelector('[data-banked-nonce="'+CSS.escape(banked.
 if(revision===savedRevision){say('Saved. Waiting for the controller; check the status below.',true);}}
 finally{confirming--;}}
 keyForm.addEventListener('submit',function(e){e.preventDefault();var v=keyForm.querySelector('input').value.trim();if(!v){return;}
-sessionStorage.setItem(KEY,v);keyForm.hidden=true;keyForm.reset();if(pending){var p=pending;pending=null;save(p.values,p.done);}});
+sessionStorage.setItem(KEY,v);keyForm.hidden=true;keyForm.reset();if(pending){var p=pending;pending=null;save(p.values,p.done,p.mode);}});
 function tiersOf(list){return Array.from(list.querySelectorAll('.tier'));}
 function chipsOf(tier){return Array.from(tier.querySelectorAll('.chip'));}
 function orderValue(list){var ok=(list.closest('.orders').dataset.choices||'').split(',').filter(Boolean);
@@ -659,18 +696,27 @@ form.limit :disabled{cursor:default;opacity:.7}
 .select select{appearance:none;-webkit-appearance:none;padding-right:30px;cursor:pointer}
 .select:after{content:"";position:absolute;right:12px;top:50%;width:6px;height:6px;border-right:1.5px solid var(--ink2);border-bottom:1.5px solid var(--ink2);transform:translateY(-70%) rotate(45deg);pointer-events:none}
 .refresh-controls option{color:var(--ink);background:var(--control)}
-.order-note{margin-left:auto;font-size:12px;color:var(--muted)}
-button.link{display:inline-flex;align-items:center;gap:5px;margin-left:2px;padding:2px 10px 2px 8px;font:inherit;font-size:12px;font-weight:600;line-height:18px;color:var(--accent);background:var(--accent-wash);border:1px solid transparent;border-radius:999px;cursor:pointer;transition:border-color .15s,background .15s}
+.order-note{display:inline-flex;align-items:center;gap:6px;margin-left:auto;align-self:center;font-size:12px;color:var(--muted)}
+button.link{display:inline-flex;align-items:center;gap:5px;padding:3px 10px 3px 8px;font:inherit;font-size:12px;font-weight:600;line-height:18px;color:var(--accent);background:var(--accent-wash);border:1px solid transparent;border-radius:999px;cursor:pointer;transition:border-color .15s,background .15s}
 button.link svg{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 button.link:hover{border-color:var(--accent)}
 button.link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button.link:disabled{color:var(--muted);background:none;border-color:var(--line);cursor:default}
-.seg{display:inline-flex;gap:2px;margin:0 2px;padding:2px;vertical-align:middle;border:1px solid var(--control-border);border-radius:999px}
+.seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--control-border);border-radius:999px}
 .seg button{padding:1px 9px;font:inherit;font-size:12px;font-weight:600;line-height:18px;color:var(--muted);background:none;border:0;border-radius:999px;cursor:pointer}
 .seg button:hover{color:var(--ink)}
 .seg button[aria-pressed=true]{color:var(--ink);background:var(--accent-wash);box-shadow:inset 0 0 0 1px var(--accent)}
 .seg button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .seg button:disabled{cursor:default}
+.seg{position:relative}
+.seg .tip{position:absolute;z-index:20;right:0;top:calc(100% + 8px);width:320px;padding:10px 12px;font-size:12.5px;font-weight:400;line-height:1.5;color:var(--ink2);text-align:left;white-space:normal;background:var(--pop);border:1px solid var(--control-border);border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.35);visibility:hidden;opacity:0;transition:opacity .12s,visibility 0s .12s;pointer-events:none}
+.seg .tip b{color:var(--ink)}
+.seg .tip .eg{display:block;margin-top:6px}
+.seg button:hover+.tip,.seg button:focus-visible+.tip{visibility:visible;opacity:1;transition-delay:.2s,.2s}
+.history{display:inline-flex;gap:6px;margin-left:auto}
+.history button{display:inline-flex;align-items:center;gap:5px}
+.history button:disabled{color:var(--muted);cursor:default;opacity:.6}
+.history svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .grip{display:inline-grid;grid-template-columns:repeat(2,3px);gap:3px;padding:4px 3px;margin:-4px 6px -4px -6px;border-radius:4px;cursor:grab;vertical-align:middle}
 .grip i{width:3px;height:3px;border-radius:50%;background:var(--muted)}
 .grip:hover i{background:var(--ink2)}
@@ -706,14 +752,14 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{if .Limit.Field}}<form class="limit" data-switch="{{.Limit.Field}}" data-pct="{{.Limit.PctField}}" data-saved-on="{{.Limit.On}}" data-saved-value="{{.Limit.Value}}"><label><input type="checkbox"{{if .Limit.On}} checked{{end}} disabled role="switch" aria-label="Enable {{.Label}} limit for {{.Account}}"><span class="limit-state">{{if .Limit.On}}Stop below{{else}}Off · stop below{{end}}</span></label><input type="number" min="0" max="100" step="1" value="{{.Limit.Value}}" disabled aria-label="{{.Label}} limit for {{.Account}}, percent left"> % left <button type="submit" hidden disabled>Save</button></form>{{end}}
 </div>{{end}}
 <header><h1>Usage routing</h1><span id="updated" class="sub">{{with .Status}}Usage checked {{template "time" (dict "ISO" .UsageCheckedAt "F" "stamp" "Text" .Updated)}}{{if ne .SettingsSource "dashboard"}} ({{.SettingsSource}} in use){{end}}{{end}}</span></header>
-<div class="refresh-controls"><label for="refresh-interval">Usage updates <span class="select"><select id="refresh-interval" data-seconds="{{with .Status}}{{.RefreshSeconds}}{{else}}60{{end}}" disabled><option value="0">Manual only</option><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option><option value="300">Every 5 minutes</option></select></span></label><button type="button" id="refresh-now">Update usage now</button><span class="sub">Fresh provider usage. Limit saves apply immediately.</span><span id="refresh-note" role="status" aria-live="polite"></span></div>
+<div class="refresh-controls"><label for="refresh-interval">Usage updates <span class="select"><select id="refresh-interval" data-seconds="{{with .Status}}{{.RefreshSeconds}}{{else}}60{{end}}" disabled><option value="0">Manual only</option><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option><option value="300">Every 5 minutes</option></select></span></label><button type="button" id="refresh-now">Update usage now</button><span class="sub">Fresh provider usage. Limit saves apply immediately.</span><span id="refresh-note" role="status" aria-live="polite"></span><span class="history"><button type="button" id="undo" title="Nothing to undo" aria-keyshortcuts="Control+Z" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>Undo</button><button type="button" id="redo" title="Nothing to redo" aria-keyshortcuts="Control+Shift+Z" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg>Redo</button></span></div>
 <noscript><p class="warn">Enable JavaScript for automatic updates and limit editing.</p></noscript>
 <p id="msg" class="msg" role="status" aria-live="polite" hidden></p>
 <form id="keyform" class="keyform" hidden><label>Management key <input type="password" autocomplete="current-password" required></label><button type="submit">Use key</button><span class="sub">Kept only for this browser tab.</span></form>
 <main id="status-content"{{with .Status}} data-config="{{.ConfigJSON}}" data-pending-limits="{{.PendingLimitFields}}" data-poll-request="{{.UsageRefreshRequest}}" data-apply-errors="{{len .Errors}}"{{end}}>{{if .Problem}}<p class="warn">{{.Problem}}</p>{{else}}{{with .Status}}
 {{if $.Stale}}<p class="warn">The last run is more than 15 minutes old; the controller may be stopped.</p>{{end}}
 {{range .Errors}}<p class="warn">{{.}}</p>{{end}}
-{{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note">{{if .ManualOrder}}Your order <span class="seg" role="group" aria-label="How your order is followed"><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="strict" aria-pressed="{{ne .OrderMode "preferred"}}" title="Follow your order exactly: the 5-hour list decides, the weekly list breaks ties. An account is skipped only while it is under the 5-hour headroom, at its limit, used up or cooling down." disabled>Strict</button><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="preferred" aria-pressed="{{eq .OrderMode "preferred"}}" title="Start on your order's first account, but switch to another one when the forecast from your recorded usage says its weekly allowance would otherwise expire unused." disabled>Preferred</button></span> · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16v4M17 18h4"/></svg>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
+{{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note">{{if .ManualOrder}}Your order <span class="seg" role="group" aria-label="How your order is followed"><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="strict" aria-pressed="{{ne .OrderMode "preferred"}}" aria-describedby="tip-strict-{{.Name}}" disabled>Strict</button><span class="tip" role="tooltip" id="tip-strict-{{.Name}}"><b>Strict:</b> follows your order exactly.<span class="eg">Example: {{.ExampleFirst}} takes every new conversation until it is under the 5-hour headroom, used up or cooling down. Then {{.ExampleOther}} takes over, and {{.ExampleFirst}} comes back when its 5-hour window resets. That holds even if {{.ExampleOther}}'s weekly allowance runs out unused.</span></span><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="preferred" aria-pressed="{{eq .OrderMode "preferred"}}" aria-describedby="tip-preferred-{{.Name}}" disabled>Preferred</button><span class="tip" role="tooltip" id="tip-preferred-{{.Name}}"><b>Preferred:</b> follows your order unless that would waste allowance.<span class="eg">Example: in a quiet week, {{.ExampleOther}} still has 29% left on Tuesday and its week ends Thursday. Following your order, part of that would expire unused, so {{.ExampleOther}} takes new conversations until the rest is forecast to be used, then {{.ExampleFirst}} again.</span><span class="eg">In a busy week, when everything gets used anyway, it works like Strict. It learns your usage for 3 days first.</span></span></span> · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16v4M17 18h4"/></svg>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
 {{with .ResetWatch}}{{if ne .State "quiet"}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} ({{.There}}){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}</div>{{if .Sources}}<div class="wsrc">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div>{{end}}</div>{{end}}{{end}}
 {{if and (gt (len .Accounts) 1) .Orders}}<div class="orders" data-choices="{{join .Choices}}">{{range .Orders}}{{$label := .Label}}<div class="olist" data-key="order-{{.Field}}" data-order-field="{{.Field}}"><div class="otitle"><span>{{.Label}}</span><span class="hint" hidden>drag to reorder · drop onto a row to share it</span></div><div class="tiers">{{range $i, $t := .Tiers}}<div class="tier{{if gt (len $t) 1}} shared{{end}}" data-key="place-{{inc $i}}"><span class="place">{{inc $i}}</span><div class="chips">{{range $t}}<span class="chip{{if .Chosen}} chosen{{end}}" data-key="{{.Account}}" data-account="{{.Account}}" tabindex="0" role="button" aria-label="{{.Account}}, place {{inc $i}} in the {{$label}} order; drag or press the up and down arrow keys to move"{{if .Chosen}} title="New conversations start here"{{end}}><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{{.Account}}{{with .State}} <small>{{.}}</small>{{end}}</span>{{end}}</div></div>{{end}}</div></div>{{end}}</div>{{end}}
 <div class="accts">{{range .Accounts}}

@@ -394,7 +394,11 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                 for key, order in (("five_place", orders[0]), ("week_place", orders[1])):
                     item[key] = next((i + 1 for i, tier in enumerate(order["tiers"])
                                       if any(c["account"] == item["account"] for c in tier)), None)
+        # Real names for the Strict/Preferred examples on hover.
+        listed = [c["account"] for tier in orders[0]["tiers"] for c in tier] if orders else []
         providers.append({"name": provider, "preferred": names.get(decision["preferred"], "-") or "-",
+                          "example_first": listed[0] if listed else "the first account",
+                          "example_other": listed[1] if len(listed) > 1 else "another account",
                           "summary": summary, "accounts": accounts,
                           "first_choice_field": f"first_choice_{provider}",
                           "first_choice": policy.get("first_choice", {}).get(provider, ""),

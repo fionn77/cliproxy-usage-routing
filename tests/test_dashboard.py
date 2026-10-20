@@ -258,6 +258,7 @@ class StatusPage(unittest.TestCase):
         claude = next(p for p in data["providers"] if p["name"] == "claude")
         self.assertEqual(claude["accounts"][0]["account"], "claude-work")
         self.assertTrue(claude["manual_order"])
+        self.assertEqual(claude["example_first"], claude["accounts"][0]["account"])
         self.assertEqual([a["position"] for a in claude["accounts"]], list(range(1, len(claude["accounts"]) + 1)))
 
     def test_order_lists_show_places_and_unlisted_accounts_last(self):

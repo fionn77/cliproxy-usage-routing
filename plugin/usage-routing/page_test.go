@@ -55,7 +55,7 @@ func TestOrderEditorsAndReserveZone(t *testing.T) {
 	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
 	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
 		Providers: []provider{{Name: "claude", FirstChoiceField: "first_choice_claude", WeeklyChoiceField: "weekly_choice_claude",
-			ManualOrder: true, OrderMode: "preferred", OrderModeField: "order_mode_claude", Choices: []string{"claude-gmail", "claude-work"},
+			ManualOrder: true, OrderMode: "preferred", OrderModeField: "order_mode_claude", ExampleFirst: "claude-gmail", ExampleOther: "claude-work", Choices: []string{"claude-gmail", "claude-work"},
 			Orders: []orderList{
 				{Label: "5-hour window", Field: "first_choice_claude", Tiers: [][]orderItem{{{Account: "claude-gmail", Chosen: true}}, {{Account: "claude-work", State: "low 5h"}}}},
 				{Label: "Weekly", Field: "weekly_choice_claude", Tiers: [][]orderItem{{{Account: "claude-gmail"}, {Account: "claude-work"}}}}},
@@ -72,7 +72,10 @@ func TestOrderEditorsAndReserveZone(t *testing.T) {
 		`<span class="place">2</span>`,
 		`class="link order-reset" data-order-fields="first_choice_claude,weekly_choice_claude"`,
 		`data-mode-field="order_mode_claude" data-mode="strict" aria-pressed="false"`,
-		`data-mode-field="order_mode_claude" data-mode="preferred" aria-pressed="true"`,
+		`data-mode-field="order_mode_claude" data-mode="preferred" aria-pressed="true" aria-describedby="tip-preferred-claude"`,
+		`<span class="tip" role="tooltip" id="tip-strict-claude"><b>Strict:</b>`,
+		`Then claude-work takes over, and claude-gmail comes back`,
+		`<button type="button" id="undo" title="Nothing to undo"`, `<button type="button" id="redo"`,
 		`<span class="select"><select id="refresh-interval"`,
 	} {
 		if !strings.Contains(out, want) {
