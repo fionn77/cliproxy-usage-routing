@@ -42,9 +42,9 @@ class Polling(unittest.TestCase):
         self.assertFalse(controller.poll_due(self.policy, {'usage_refresh_request': 1234}, NOW))
 
     def test_interval_validation(self):
-        for value in (0, 15, 30, 60, 120, 300):
+        for value in (0, 1, 15, 30, 60, 120, 300):
             self.assertEqual(policy.apply_dashboard(self.policy, {'usage_refresh_seconds': value}), [])
-        for value in (-1, 1, 16, True, 15.5):
+        for value in (-1, 2, 16, True, 15.5):
             self.assertEqual(policy.apply_dashboard(self.policy, {'usage_refresh_seconds': value}), ['usage_refresh_seconds'])
 
     def seed(self):
@@ -168,3 +168,29 @@ class Polling(unittest.TestCase):
         original = copy.deepcopy(rows)
         self.assertEqual(status_page.routing_ranks(rows), {'a': '1', 'b': '2', 'c': '2'})
         self.assertEqual(rows, original)
+
+
+class LiveMode(unittest.TestCase):
+    def test_live_asks_providers_every_minute(self):
+        from datetime import datetime, timedelta, timezone
+        from usage_controller import controller, policy as policy_mod
+        now = datetime(2026, 10, 20, 21, 0, tzinfo=timezone.utc)
+        p = {**policy_mod.DEFAULTS, "usage_refresh_seconds": 1}
+        state = {"usage_refresh_request": 0, "usage_checked_at": (now - timedelta(seconds=30)).isoformat()}
+        self.assertFalse(controller.poll_due(p, state, now))
+        state["usage_checked_at"] = (now - timedelta(seconds=60)).isoformat()
+        self.assertTrue(controller.poll_due(p, state, now))
+
+    def test_live_is_a_valid_setting(self):
+        from usage_controller import policy as policy_mod
+        self.assertEqual(policy_mod._coerce("usage_refresh_seconds", 1), 1)
+        self.assertIsNone(policy_mod._coerce("usage_refresh_seconds", 2))
+
+    def test_fingerprint_ignores_the_clock_and_reset_jitter(self):
+        from usage_controller import cli
+        row = {"name": "a", "five_used": 10.0, "five_reset": "2026-10-20T23:00:00.120+00:00"}
+        report = {"at": "1", "accounts": [row], "decisions": {}, "errors": []}
+        later = {**report, "at": "2", "accounts": [{**row, "five_reset": "2026-10-20T23:00:00.480+00:00"}]}
+        used = {**report, "accounts": [{**row, "five_used": 11.0}]}
+        self.assertEqual(cli._fingerprint(report), cli._fingerprint(later))
+        self.assertNotEqual(cli._fingerprint(report), cli._fingerprint(used))

@@ -76,7 +76,7 @@ const modeHelp = ": strict (default) follows it exactly; preferred starts on you
 // per-account limit fields come from the status file, see fields().
 var configFields = []configField{
 	{"controller", "boolean", "Master switch. Off: the controller still reads usage but stops changing account priorities."},
-	{"usage_refresh_seconds", "integer", "Fetch fresh provider usage every 15, 30, 60, 120 or 300 seconds; 0 is manual. Limit saves apply immediately from the latest known usage."},
+	{"usage_refresh_seconds", "integer", "Fetch fresh provider usage every 15, 30, 60, 120 or 300 seconds; 0 is manual; 1 is live (the page follows each request's usage headers every second, providers are asked every minute). Limit saves apply immediately from the latest known usage."},
 	{"first_choice_claude", "string", "Your 5-hour order for Claude " + orderHelp},
 	{"weekly_choice_claude", "string", "Your weekly order for Claude " + orderHelp},
 	{"first_choice_codex", "string", "Your 5-hour order for Codex " + orderHelp},

@@ -35,6 +35,7 @@ STATE_PATH = STATE_DIR / "state.json"
 # cycles wait while one is active. Space-separated, from the settings file.
 DEFER_UNITS = tuple(os.environ.get("CLIPROXY_DEFER_UNITS", "").split())
 FIRST_BACKOFF = timedelta(minutes=5)
+LIVE_POLL_SECONDS = 60   # provider checks in live mode; the page follows request headers in between
 LOCAL = localtime.LOCAL
 
 
@@ -175,6 +176,8 @@ def poll_due(policy: dict, state: dict, now: datetime) -> bool:
     if policy["usage_refresh_request"] != state.get("usage_refresh_request", 0):
         return True
     interval = policy["usage_refresh_seconds"]
+    if interval == 1:
+        interval = LIVE_POLL_SECONDS
     last = state.get("usage_checked_at")
     return bool(interval and (not last or (now - datetime.fromisoformat(last)).total_seconds() >= interval - 1))
 

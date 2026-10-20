@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 
 from . import controller
@@ -16,7 +18,7 @@ from .mgmt import Management, ManagementError
 LOCAL = localtime.LOCAL
 # Commands that talk to the proxy; the switches live in its config
 # (Plugins page → usage-routing), so enable/disable/set need it too.
-NEEDS_KEY = {"status", "run", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename",
+NEEDS_KEY = {"status", "run", "live", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename",
              "resets", "banked"}
 
 
@@ -244,6 +246,45 @@ def cmd_banked(args, policy):
         print("no banked reset information yet (it comes with the next live usage check)")
 
 
+LIVE_UNIT = "cliproxy-usage-live.service"
+
+
+def _fingerprint(report: dict) -> str:
+    """What the page shows from a report, minus the clock: reset times to the
+    minute (they jitter by fractions of a second)."""
+    rows = [{k: (v[:16] if k.endswith("_reset") and v else v) for k, v in row.items()}
+            for row in report["accounts"]]
+    return json.dumps([rows, report["decisions"], report["errors"], report.get("usage_checked_at"),
+                       report.get("reset_watch"), report.get("pending_limits")], sort_keys=True, default=str)
+
+
+def cmd_live(args, policy, source):
+    """Live mode: rewrite the status page whenever the proxy's request headers
+    change, checked every second, while usage updates are set to live.
+
+    Read-only: a dry-run cycle from the latest readings, so it neither calls
+    providers nor writes priorities, state or history; the 15-second timer
+    keeps doing that. It stops when the setting changes or an updater runs.
+    """
+    last, checked = None, 0.0
+    while True:
+        try:
+            if time.monotonic() - checked >= 15:
+                policy, source = load_policy("run")
+                checked = time.monotonic()
+                if policy["usage_refresh_seconds"] != 1 or controller.deferring_unit():
+                    return
+            report = controller.cycle(policy, dry_run=True, cached_only=True)
+            mark = _fingerprint(report)
+            if mark != last:
+                status_page.write(status_page.build(report, policy, source))
+                last = mark
+        except ManagementError:
+            time.sleep(5)                # proxy restarting
+            checked = 0.0
+        time.sleep(1)
+
+
 def cmd_rename(args, policy):
     """Rename an account everywhere: policy file, dashboard fields, order."""
     rename_everywhere(Management(), args.old, args.new)
@@ -313,6 +354,9 @@ def cmd_run(args, policy, source):
         return
     if report is None:
         return
+    if policy["usage_refresh_seconds"] == 1 and not args.dry_run:
+        # Live mode: make sure the one-second loop runs (a no-op when it does).
+        subprocess.run(["systemctl", "--user", "start", "--no-block", LIVE_UNIT], check=False, capture_output=True)
     if args.json:
         print(json.dumps(report, indent=2))
     elif args.quiet:
@@ -526,6 +570,8 @@ def build_parser():
     p = sub.add_parser("status", help="usage, resets, priorities and options (fetches live; no writes)")
     p.add_argument("--cached", action="store_true", help="show the last timer run instead of fetching")
     p.add_argument("--json", action="store_true")
+    sub.add_parser("live", help="live usage updates: refresh the page every second while set to live "
+                                "(cliproxy-usage-live.service runs this)")
     p = sub.add_parser("run", help="one control cycle (the timer runs this)")
     p.add_argument("--dry-run", action="store_true", help="decide and print, write nothing")
     p.add_argument("--scheduled", action="store_true", help="fetch providers only when the saved interval is due")
@@ -594,6 +640,8 @@ def main(argv=None):
             cmd_status(args, policy, source)
         elif args.command == "run":
             cmd_run(args, policy, source)
+        elif args.command == "live":
+            cmd_live(args, policy, source)
         elif args.command in ("enable", "disable"):
             cmd_switch(args, policy, args.command == "enable")
         elif args.command == "set":

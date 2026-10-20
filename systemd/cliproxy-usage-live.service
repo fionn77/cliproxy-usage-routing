@@ -1,0 +1,14 @@
+[Unit]
+Description=Live CLIProxyAPI usage page: follow request headers every second while usage updates are set to live
+After=network-online.target
+# Started by the controller when usage updates are set to live; exits when
+# they are not. Read-only: the timer still applies priorities and limits.
+
+[Service]
+Type=simple
+# Settings and secrets: see bin/cliproxy-usage (settings file, agent-secret).
+ExecStart=/usr/bin/python3 -I @ROOT@/bin/cliproxy-usage live
+Restart=on-failure
+RestartSec=10
+Nice=10
+UMask=0077

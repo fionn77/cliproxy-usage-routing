@@ -1,10 +1,15 @@
 [Unit]
 Description=Publish CLIProxyAPI usage to Home Assistant over MQTT (sensors and phone notifications)
 After=network-online.target
+# status.json can change every second in live mode: never give up on starts;
+# the pause below folds a burst of rewrites into one publish (a start request
+# while this oneshot is still activating is merged into it).
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 # Settings and secrets: see bin/cliproxy-usage (settings file, agent-secret).
+ExecStartPre=/bin/sleep 5
 ExecStart=/usr/bin/python3 -I @ROOT@/bin/cliproxy-usage ha-publish
 TimeoutStartSec=60
 Nice=10

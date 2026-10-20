@@ -21,6 +21,9 @@ DEFAULTS = {
     "version": 1,
     # Master switch. When false the controller reads usage but writes nothing.
     "enabled": True,
+    # Seconds between usage checks; 0 is manual. 1 is live: the page follows
+    # the proxy's request headers every second (cli.py `live`) and providers
+    # are asked every LIVE_POLL_SECONDS.
     "usage_refresh_seconds": 60,
     "usage_refresh_request": 0,
     # Your order per provider, one list per usage window: aliases best first,
@@ -224,7 +227,7 @@ def _coerce(field: str, value):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
             return None
         if field == "usage_refresh_seconds":
-            return int(value) if value in (0, 15, 30, 60, 120, 300) else None
+            return int(value) if value in (0, 1, 15, 30, 60, 120, 300) else None
         return int(value) if 0 <= value <= 9_000_000_000_000_000 else None
     if field.endswith(("_pct", "_minutes")):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):

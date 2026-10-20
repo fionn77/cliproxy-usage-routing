@@ -304,7 +304,7 @@ provides:
   `anti_flapping` and its settings, `reset_overrides`, `reset_watch`,
   `reset_watch_spend_reserve`, `reset_watch_<provider>_minutes`,
   `reset_sources_<provider>`,
-  `usage_refresh_seconds` (0/15/30/60/120/300), `first_choice_<provider>`, `weekly_choice_<provider>`,
+  `usage_refresh_seconds` (0/1/15/30/60/120/300; 1 is live), `first_choice_<provider>`, `weekly_choice_<provider>`,
   and the internal `usage_refresh_request`, `rename_account` and
   `banked_reset_request`
   (`dashboard_fields()` in `usage_controller/policy.py`). Invalid values are
@@ -324,6 +324,12 @@ provides:
     because it answers HTTP 429 to minute-level polling. A failed live check
     shows the newest passive or cached reading up to 30 minutes old
     (`cache_max_age_minutes`), with its time once it is over 5 minutes old.
+    **Live (every second)** follows the usage headers that come back with
+    every request through the proxy: `cliproxy-usage-live.service` (started
+    by the next run, stopped when another option is chosen) checks them
+    every second and rewrites the page only when something changed. It is
+    read-only; providers are asked every minute and priorities and limits
+    still apply on the 15-second timer. Idle accounts simply stay unchanged.
     **Update usage now** shortens the Claude spacing to one minute;
     rate-limit backoff (5, 10, 20 … 60 minutes) still applies.
   - The browser checks the cached status every second and patches values
@@ -514,6 +520,11 @@ MQTT devices in Home Assistant, the automation and the broker login.
   timeout is 150 seconds. With the reset watch on, a run first checks the
   due tracker sources (at most 10 seconds, in parallel; state in
   `reset-watch.json`, its own lock).
+- `cliproxy-usage-live.service`: the live mode's one-second loop (above),
+  about 0.5% of one CPU core while it runs.
+- `cliproxy-usage-ha.path` publishes to Home Assistant after each status
+  rewrite; the service pauses 5 seconds first, so a burst (live mode, a
+  proxy restart) becomes one publish and never hits systemd's start limit.
 - Journal: `journalctl --user -u cliproxy-usage` (aliases only).
 
 ## Stop or roll back
