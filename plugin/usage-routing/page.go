@@ -520,6 +520,9 @@ localize(document);wireEditors();schedule();
 // The script shows every <time data-f> in the viewer's time zone (localize);
 // the server's text, in its detected zone, stays when Intl is missing.
 
+// The Management Center floats its own toolbar (about 180 x 52 px) over the
+// top right of plugin pages; the header keeps clear of it (padding-right,
+// margin-bottom), so nothing of ours sits underneath.
 // pageCSP allows exactly pageScript, same-origin fetches and inline styles.
 var pageCSP = func() string {
 	sum := sha256.Sum256([]byte(pageScript))
@@ -551,7 +554,7 @@ var page = template.Must(template.New("page").Funcs(template.FuncMap{
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);margin:0;padding:20px 24px 32px;background:transparent}
-header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin-bottom:18px}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin-bottom:28px;padding-right:200px}
 h1{font-size:20px;font-weight:650;margin:0}
 .sub{color:var(--muted);font-size:13px}
 .warn{color:var(--ink);border:1px solid var(--line);border-left:3px solid var(--critical);background:var(--card);border-radius:8px;padding:8px 12px;margin:0 0 12px}
@@ -713,7 +716,7 @@ button.link:disabled{color:var(--muted);background:none;border-color:var(--line)
 .seg .tip b{color:var(--ink)}
 .seg .tip .eg{display:block;margin-top:6px}
 .seg button:hover+.tip,.seg button:focus-visible+.tip{visibility:visible;opacity:1;transition-delay:.2s,.2s}
-.history{display:inline-flex;gap:6px;margin-left:auto}
+.history{display:inline-flex;gap:6px}
 .history button{display:inline-flex;align-items:center;gap:5px}
 .history button:disabled{color:var(--muted);cursor:default;opacity:.6}
 .history svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -752,7 +755,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{if .Limit.Field}}<form class="limit" data-switch="{{.Limit.Field}}" data-pct="{{.Limit.PctField}}" data-saved-on="{{.Limit.On}}" data-saved-value="{{.Limit.Value}}"><label><input type="checkbox"{{if .Limit.On}} checked{{end}} disabled role="switch" aria-label="Enable {{.Label}} limit for {{.Account}}"><span class="limit-state">{{if .Limit.On}}Stop below{{else}}Off · stop below{{end}}</span></label><input type="number" min="0" max="100" step="1" value="{{.Limit.Value}}" disabled aria-label="{{.Label}} limit for {{.Account}}, percent left"> % left <button type="submit" hidden disabled>Save</button></form>{{end}}
 </div>{{end}}
 <header><h1>Usage routing</h1><span id="updated" class="sub">{{with .Status}}Usage checked {{template "time" (dict "ISO" .UsageCheckedAt "F" "stamp" "Text" .Updated)}}{{if ne .SettingsSource "dashboard"}} ({{.SettingsSource}} in use){{end}}{{end}}</span></header>
-<div class="refresh-controls"><label for="refresh-interval">Usage updates <span class="select"><select id="refresh-interval" data-seconds="{{with .Status}}{{.RefreshSeconds}}{{else}}60{{end}}" disabled><option value="0">Manual only</option><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option><option value="300">Every 5 minutes</option></select></span></label><button type="button" id="refresh-now">Update usage now</button><span class="sub">Fresh provider usage. Limit saves apply immediately.</span><span id="refresh-note" role="status" aria-live="polite"></span><span class="history"><button type="button" id="undo" title="Nothing to undo" aria-keyshortcuts="Control+Z" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>Undo</button><button type="button" id="redo" title="Nothing to redo" aria-keyshortcuts="Control+Shift+Z" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg>Redo</button></span></div>
+<div class="refresh-controls"><label for="refresh-interval">Usage updates <span class="select"><select id="refresh-interval" data-seconds="{{with .Status}}{{.RefreshSeconds}}{{else}}60{{end}}" disabled><option value="0">Manual only</option><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option><option value="300">Every 5 minutes</option></select></span></label><button type="button" id="refresh-now">Update usage now</button><span class="history"><button type="button" id="undo" title="Nothing to undo" aria-keyshortcuts="Control+Z" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>Undo</button><button type="button" id="redo" title="Nothing to redo" aria-keyshortcuts="Control+Shift+Z" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg>Redo</button></span><span class="sub">Fresh provider usage. Limit saves apply immediately.</span><span id="refresh-note" role="status" aria-live="polite"></span></div>
 <noscript><p class="warn">Enable JavaScript for automatic updates and limit editing.</p></noscript>
 <p id="msg" class="msg" role="status" aria-live="polite" hidden></p>
 <form id="keyform" class="keyform" hidden><label>Management key <input type="password" autocomplete="current-password" required></label><button type="submit">Use key</button><span class="sub">Kept only for this browser tab.</span></form>
