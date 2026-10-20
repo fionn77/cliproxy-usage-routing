@@ -78,6 +78,8 @@ type provider struct {
 	FirstChoice       string      `json:"first_choice"`
 	Choices           []string    `json:"choices"`
 	ManualOrder       bool        `json:"manual_order"`
+	OrderMode         string      `json:"order_mode"` // strict | preferred
+	OrderModeField    string      `json:"order_mode_field"`
 	Orders            []orderList `json:"orders"`
 	ResetWatch        *watchView  `json:"reset_watch"`
 }
@@ -438,6 +440,9 @@ function wireEditors(){
 document.querySelectorAll('section.acct').forEach(wireRename);
 document.querySelectorAll('button.banked-use').forEach(wireBanked);
 document.querySelectorAll('.olist').forEach(wireList);
+document.querySelectorAll('button.order-mode').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
+b.addEventListener('click',function(){if(b.getAttribute('aria-pressed')==='true'){return;}var v={};v[b.dataset.modeField]=b.dataset.mode;
+save(v,function(){b.parentNode.querySelectorAll('button.order-mode').forEach(function(o){o.setAttribute('aria-pressed',String(o===b));});});});});
 document.querySelectorAll('button.order-reset').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
 b.addEventListener('click',function(){var v={};b.dataset.orderFields.split(',').forEach(function(f){v[f]='';});save(v);});});
 document.querySelectorAll('button[data-field]').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);b.addEventListener('click',function(){
@@ -655,8 +660,17 @@ form.limit :disabled{cursor:default;opacity:.7}
 .select:after{content:"";position:absolute;right:12px;top:50%;width:6px;height:6px;border-right:1.5px solid var(--ink2);border-bottom:1.5px solid var(--ink2);transform:translateY(-70%) rotate(45deg);pointer-events:none}
 .refresh-controls option{color:var(--ink);background:var(--control)}
 .order-note{margin-left:auto;font-size:12px;color:var(--muted)}
-button.link{border:0;background:none;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
-button.link:disabled{color:var(--muted);cursor:default;text-decoration:none}
+button.link{display:inline-flex;align-items:center;gap:5px;margin-left:2px;padding:2px 10px 2px 8px;font:inherit;font-size:12px;font-weight:600;line-height:18px;color:var(--accent);background:var(--accent-wash);border:1px solid transparent;border-radius:999px;cursor:pointer;transition:border-color .15s,background .15s}
+button.link svg{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+button.link:hover{border-color:var(--accent)}
+button.link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.link:disabled{color:var(--muted);background:none;border-color:var(--line);cursor:default}
+.seg{display:inline-flex;gap:2px;margin:0 2px;padding:2px;vertical-align:middle;border:1px solid var(--control-border);border-radius:999px}
+.seg button{padding:1px 9px;font:inherit;font-size:12px;font-weight:600;line-height:18px;color:var(--muted);background:none;border:0;border-radius:999px;cursor:pointer}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed=true]{color:var(--ink);background:var(--accent-wash);box-shadow:inset 0 0 0 1px var(--accent)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.seg button:disabled{cursor:default}
 .grip{display:inline-grid;grid-template-columns:repeat(2,3px);gap:3px;padding:4px 3px;margin:-4px 6px -4px -6px;border-radius:4px;cursor:grab;vertical-align:middle}
 .grip i{width:3px;height:3px;border-radius:50%;background:var(--muted)}
 .grip:hover i{background:var(--ink2)}
@@ -699,7 +713,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 <main id="status-content"{{with .Status}} data-config="{{.ConfigJSON}}" data-pending-limits="{{.PendingLimitFields}}" data-poll-request="{{.UsageRefreshRequest}}" data-apply-errors="{{len .Errors}}"{{end}}>{{if .Problem}}<p class="warn">{{.Problem}}</p>{{else}}{{with .Status}}
 {{if $.Stale}}<p class="warn">The last run is more than 15 minutes old; the controller may be stopped.</p>{{end}}
 {{range .Errors}}<p class="warn">{{.}}</p>{{end}}
-{{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note" title="New conversations start on the first account in the 5-hour list; the weekly list breaks ties. The next one takes over while it is under the 5-hour headroom, at its limit, used up or cooling down.">{{if .ManualOrder}}Your order · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
+{{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note">{{if .ManualOrder}}Your order <span class="seg" role="group" aria-label="How your order is followed"><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="strict" aria-pressed="{{ne .OrderMode "preferred"}}" title="Follow your order exactly: the 5-hour list decides, the weekly list breaks ties. An account is skipped only while it is under the 5-hour headroom, at its limit, used up or cooling down." disabled>Strict</button><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="preferred" aria-pressed="{{eq .OrderMode "preferred"}}" title="Start on your order's first account, but switch to another one when the forecast from your recorded usage says its weekly allowance would otherwise expire unused." disabled>Preferred</button></span> · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16v4M17 18h4"/></svg>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
 {{with .ResetWatch}}{{if ne .State "quiet"}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} ({{.There}}){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}</div>{{if .Sources}}<div class="wsrc">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div>{{end}}</div>{{end}}{{end}}
 {{if and (gt (len .Accounts) 1) .Orders}}<div class="orders" data-choices="{{join .Choices}}">{{range .Orders}}{{$label := .Label}}<div class="olist" data-key="order-{{.Field}}" data-order-field="{{.Field}}"><div class="otitle"><span>{{.Label}}</span><span class="hint" hidden>drag to reorder · drop onto a row to share it</span></div><div class="tiers">{{range $i, $t := .Tiers}}<div class="tier{{if gt (len $t) 1}} shared{{end}}" data-key="place-{{inc $i}}"><span class="place">{{inc $i}}</span><div class="chips">{{range $t}}<span class="chip{{if .Chosen}} chosen{{end}}" data-key="{{.Account}}" data-account="{{.Account}}" tabindex="0" role="button" aria-label="{{.Account}}, place {{inc $i}} in the {{$label}} order; drag or press the up and down arrow keys to move"{{if .Chosen}} title="New conversations start here"{{end}}><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{{.Account}}{{with .State}} <small>{{.}}</small>{{end}}</span>{{end}}</div></div>{{end}}</div></div>{{end}}</div>{{end}}
 <div class="accts">{{range .Accounts}}

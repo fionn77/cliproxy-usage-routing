@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import asdict
 from pathlib import Path
 
+from . import history as history_mod
 from . import localtime
 from . import policy as policy_mod
 from . import banked as banked_mod
@@ -380,10 +381,16 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
         watch = reset_watch.summarize(policy, reset_watch.load_state(), landed_at, now)
     paused = {p: "limit paused: a reset is announced" for p, w in watch.items() if w["pause_limits"]}
     limit_actions, errors = enforce_limits(api, accounts, policy, state, now, dry_run, paused)
+    history = history_mod.load()
+    if not dry_run:
+        history_mod.record(history, accounts, now)
+        history_mod.save(history)
+    days = policy["preferred_order"]["history_days"]
     providers_state = state.setdefault("providers", {})
     decisions, writes = {}, {}
     for provider in policy["providers"]:
-        decision = decide(provider, accounts, policy, providers_state.get(provider, {}), now)
+        decision = decide(provider, accounts, policy, providers_state.get(provider, {}), now,
+                          history_mod.forecast(history, provider, now, days))
         decisions[provider] = decision
         changes = decision.changes()
         if dry_run or not changes:

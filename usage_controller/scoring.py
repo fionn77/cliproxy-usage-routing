@@ -28,6 +28,15 @@ it recovers. Scores and anti-flapping do not override it; they only order
 accounts that share a place in both lists, and unlisted accounts come after
 listed ones. Running conversations keep their account either way.
 
+That is the strict order mode. In the preferred mode (order_mode, per
+provider) your order still picks the account, unless the planner
+(planner.py), playing your usual use per hour (history.py) forward, finds that
+following it would let another account's weekly allowance expire unused: that
+account then takes new conversations until the forecast says the rest will be
+used anyway (waste_pct to switch, keep_pct to stay). Accounts whose week ends
+soonest go first. Until min_history_hours of use are recorded it behaves like
+the strict mode.
+
 Account limits are not a class: `over_limit` says whether an account is below
 its own floor, and the controller then disables it, which removes it from
 ranking altogether.
@@ -38,6 +47,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional
 
+from . import localtime, planner
 from .policy import order_of, window_settings
 
 CLASSES = ("ok", "low-5h", "exhausted", "cooling")
@@ -262,6 +272,31 @@ def _your_order(ranked: list, five: list, week: list):
     return chosen, "your order, weekly list breaks the 5-hour tie"
 
 
+def _preferred(ranked: list, chosen, why: str, five: list, week: list, policy: dict,
+               incumbent, forecast, now: datetime):
+    """(chosen, reason) for the preferred mode: your order's pick, or an account
+    whose weekly allowance would otherwise expire unused."""
+    cfg = policy["preferred_order"]
+    seen = forecast.hours_seen if forecast else 0
+    if seen < cfg["min_history_hours"]:
+        return chosen, f"{why}; learning your usage ({seen} of {cfg['min_history_hours']} h)"
+    head = _rule(policy, "five_hour_headroom")
+    headroom = float(head.get("min_remaining_pct", 0)) if head.get("enabled") else 0.0
+    order = sorted(ranked, key=lambda r: (_place(r, five), _place(r, week)))
+    unused = planner.waste(order, forecast, headroom, now)
+
+    def due(r):
+        left = unused.get(r.account.name, 0.0)
+        return left >= cfg["waste_pct"] or (r is incumbent and left >= cfg["keep_pct"])
+    rescue = [r for r in ranked if r is not chosen and r.klass == OK and due(r)]
+    if not rescue:
+        return chosen, why
+    pick = min(rescue, key=lambda r: r.week_reset)
+    at = pick.week_reset.astimezone(localtime.LOCAL)
+    return pick, (f"your order, but {pick.account.alias or pick.account.name} first: about "
+                  f"{unused[pick.account.name]:.0f}% of its weekly allowance would expire unused {at:%a %H:%M}")
+
+
 def _assign_priorities(order: list, policy: dict) -> None:
     pri = policy.get("priorities", {})
     top = int(pri.get("preferred", 100))
@@ -271,8 +306,10 @@ def _assign_priorities(order: list, policy: dict) -> None:
         ranked.new_priority = max(low, top - step * index) if index else top
 
 
-def decide(provider: str, accounts: list, policy: dict, state: dict, now: datetime) -> Decision:
-    """Rank one provider's accounts and choose the priorities to publish."""
+def decide(provider: str, accounts: list, policy: dict, state: dict, now: datetime,
+           forecast=None) -> Decision:
+    """Rank one provider's accounts and choose the priorities to publish.
+    forecast (history.Forecast) feeds the preferred order mode."""
     state = dict(state or {})
     candidates = [a for a in accounts if a.provider == provider and not a.disabled]
     if not policy.get("enabled", True):
@@ -290,6 +327,8 @@ def decide(provider: str, accounts: list, policy: dict, state: dict, now: dateti
     five, week = order_of(policy, provider), order_of(policy, provider, "weekly_choice")
     if five or week:
         chosen, why = _your_order(ranked, five, week)
+        if policy.get("order_mode", {}).get(provider) == "preferred":
+            chosen, why = _preferred(ranked, chosen, why, five, week, policy, incumbent, forecast, now)
         switched = incumbent is not chosen
         if not switched:
             why += ", unchanged"

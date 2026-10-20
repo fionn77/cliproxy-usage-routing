@@ -400,6 +400,8 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                           "first_choice": policy.get("first_choice", {}).get(provider, ""),
                           "weekly_choice_field": f"weekly_choice_{provider}",
                           "manual_order": manual,
+                          "order_mode": policy.get("order_mode", {}).get(provider, "strict"),
+                          "order_mode_field": f"order_mode_{provider}",
                           "reset_watch": watch_view(report.get("reset_watch", {}).get(provider), now),
                           "orders": orders,
                           "choices": [r["account"] for r in rows if r["account"] in policy["aliases"]]})

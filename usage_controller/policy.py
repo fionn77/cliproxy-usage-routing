@@ -28,6 +28,14 @@ DEFAULTS = {
     # decides; the weekly list breaks its ties. Both empty: automatic order.
     "first_choice": {"claude": "", "codex": ""},
     "weekly_choice": {"claude": "", "codex": ""},
+    # How your order is followed: "strict" (only an account that is low, used
+    # up or cooling is skipped) or "preferred" (an account whose weekly
+    # allowance would otherwise expire unused goes first; scoring.py).
+    "order_mode": {"claude": "strict", "codex": "strict"},
+    # Preferred mode: switch when the forecast leaves waste_pct % of an
+    # account's week unused, stay until under keep_pct; needs
+    # min_history_hours of recorded use, averaged over history_days.
+    "preferred_order": {"min_history_hours": 72, "waste_pct": 3, "keep_pct": 1, "history_days": 14},
     "providers": ["claude", "codex"],
     # Short names for auth files; rules and overrides may use either. New
     # accounts are named automatically (naming.py) and saved in the policy file.
@@ -91,6 +99,8 @@ DASHBOARD_FIELDS = {
     "first_choice_codex": ("first_choice", "codex"),
     "weekly_choice_claude": ("weekly_choice", "claude"),
     "weekly_choice_codex": ("weekly_choice", "codex"),
+    "order_mode_claude": ("order_mode", "claude"),
+    "order_mode_codex": ("order_mode", "codex"),
     "expiring_weekly_first": ("rules", "expiring_weekly_first", "enabled"),
     "five_hour_headroom": ("rules", "five_hour_headroom", "enabled"),
     "five_hour_min_remaining_pct": ("rules", "five_hour_headroom", "min_remaining_pct"),
@@ -160,6 +170,7 @@ def _node(policy: dict, path: tuple) -> tuple[dict, str]:
 
 
 ORDERS = ("first_choice", "weekly_choice")     # 5-hour list, weekly list
+ORDER_MODES = ("strict", "preferred")
 
 
 def split_tiers(value) -> list[list[str]]:
@@ -201,6 +212,8 @@ def _coerce(field: str, value):
     """Validated dashboard value, or None when unusable."""
     if field.startswith(("first_choice_", "weekly_choice_")):
         return join_tiers(split_tiers(value)) if isinstance(value, str) else None
+    if field.startswith("order_mode_"):
+        return value if value in ORDER_MODES else None
     if field.startswith("reset_sources_"):
         if not isinstance(value, str):
             return None
@@ -263,7 +276,7 @@ def dashboard_field(option: str, setting: str = "", policy: dict | None = None) 
         path = ("rules", rule, *(setting or "enabled").split("."))
     elif option == "limits" and setting:
         path = ("limits", *setting.split("."))
-    elif option in ORDERS and setting:
+    elif option in (*ORDERS, "order_mode") and setting:
         path = (option, setting)
     else:
         return None
@@ -313,6 +326,13 @@ def validate(policy: dict) -> None:
                     or any(a not in policy["aliases"] for a in split_order(order)):
                 raise ValueError(f"{key}.{provider} must be account aliases in order "
                                  "(comma-separated, = for a shared place), or empty")
+    for provider, mode in policy.get("order_mode", {}).items():
+        if provider not in policy["providers"] or mode not in ORDER_MODES:
+            raise ValueError(f"order_mode.{provider} must be strict or preferred")
+    plan = policy.get("preferred_order", {})
+    for key in ("min_history_hours", "waste_pct", "keep_pct", "history_days"):
+        if isinstance(plan.get(key), bool) or not isinstance(plan.get(key), (int, float)) or plan[key] < 0:
+            raise ValueError(f"preferred_order.{key} must be a number of at least 0")
     for key in ("usage_refresh_seconds", "usage_refresh_request"):
         if _coerce(key, policy.get(key)) is None:
             raise ValueError(f"invalid {key}")

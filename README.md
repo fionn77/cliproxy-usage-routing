@@ -146,6 +146,33 @@ place in both lists are ordered by score. Scores, expiring-weekly-first and
 anti-flapping otherwise apply only to the automatic order (both lists empty).
 Unlisted accounts share the last place.
 
+**Strict** or **Preferred** beside "Your order" chooses how the order is
+followed (`order_mode_claude`, `order_mode_codex`; default strict). Strict is
+the behaviour above. Preferred still starts on your order's first account,
+but switches to another `ok` account when following the order would let that
+account's weekly allowance expire unused. It switches when the forecast leaves
+at least `waste_pct` (3) % of the week unused, and stays until under `keep_pct`
+(1) %. The account whose week ends soonest goes first. The page summary then
+reads "your order, but X first: about N% of its weekly allowance would expire
+unused Thu 18:00".
+
+The forecast comes from your own use, recorded by the controller (not Home
+Assistant) in `history.json`:
+
+- Each cycle adds the weekly % used since the last reading to the current
+  hour's bucket of its provider.
+- It also tracks what a full 5-hour window costs each account in weekly terms
+  (11% until 20 weekly % of use are seen).
+- The planner averages each local hour of the day over the last
+  `history_days` (14) and plays the coming week forward hour by hour in your
+  order, including 5-hour caps and resets.
+- Hours you are usually asleep add no use, so a 5-hour window resetting
+  overnight costs nothing.
+
+Until `min_history_hours` (72) of use are recorded, Preferred behaves like
+Strict and says "learning your usage (N of 72 h)". These numbers live under
+`preferred_order` in the policy file.
+
 The 5-hour headroom (default 30% left, unless the window resets within 15
 minutes) and anti-flapping's score margin and minimum interval (25%, 60
 minutes) are edited inline in their **Routing settings** cards
@@ -337,7 +364,9 @@ On each cycle, deterministic scoring per provider, with no model calls:
    priorities.
 3. Put each account in a class, best first: `ok`, `low-5h`, `exhausted`,
    `cooling` (proxy marks it unavailable).
-4. Follow the manual order if one is saved; otherwise score within a class:
+4. Follow the manual order if one is saved (in the preferred mode, unless the
+   forecast says another account's weekly allowance would expire unused);
+   otherwise score within a class:
    with expiring-weekly-first, weekly % left per hour until the weekly reset;
    otherwise weekly % left. Anti-flapping keeps the current account unless the
    best one is clearly better and the minimum interval has passed.
@@ -472,7 +501,9 @@ MQTT devices in Home Assistant, the automation and the broker login.
   `~/.config/cliproxy-usage/policy.json`. State (preferred account, accounts
   stopped by a limit, backoff, sanitized usage cache, last decision; no
   tokens or keys): `~/.local/state/cliproxy-usage/state.json`
-  (`CLIPROXY_USAGE_STATE`).
+  (`CLIPROXY_USAGE_STATE`). Usage history for the preferred order (hourly
+  use per provider for 28 days, per-account window floors and 5-hour costs):
+  `history.json` beside it.
 - `cliproxy-usage.timer`: a lightweight check every 15 seconds.
   `run --scheduled` polls providers only when the saved interval is due;
   `run --settings-only` applies saved settings without provider calls.

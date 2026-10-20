@@ -56,7 +56,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.16.3"
+	version              = "1.16.4"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -68,7 +68,9 @@ type configField struct {
 
 const sourcesHelp = ": built-in names (Codex: codex-reset.com, codex-resets.com; Claude: clauderesets.com, claude-reset.com; either: limitreset.net, agentresets.com) or the URL of any tracker's JSON API, RSS, Atom or JSON Feed, comma-separated, main source first. Every source is checked; try a new one with `cliproxy-usage resets test URL`."
 
-const orderHelp = "accounts for new conversations, one list per usage window (set by dragging on the Usage routing page): aliases best first, comma-separated, = between accounts sharing a place. The 5-hour list decides and the weekly list breaks its ties; both empty means automatic. Followed strictly: an account is skipped only while it is under the 5-hour headroom, at its limit, used up or cooling down."
+const orderHelp = "accounts for new conversations, one list per usage window (set by dragging on the Usage routing page): aliases best first, comma-separated, = between accounts sharing a place. The 5-hour list decides and the weekly list breaks its ties; both empty means automatic. In the strict mode an account is skipped only while it is under the 5-hour headroom, at its limit, used up or cooling down."
+
+const modeHelp = ": strict (default) follows it exactly; preferred starts on your order's first account but switches to another whose weekly allowance would otherwise expire unused, judged from the usage the controller records (after 3 days of it)."
 
 // Field names match DASHBOARD_FIELDS in usage_controller/policy.py; the
 // per-account limit fields come from the status file, see fields().
@@ -79,6 +81,8 @@ var configFields = []configField{
 	{"weekly_choice_claude", "string", "Your weekly order for Claude " + orderHelp},
 	{"first_choice_codex", "string", "Your 5-hour order for Codex " + orderHelp},
 	{"weekly_choice_codex", "string", "Your weekly order for Codex " + orderHelp},
+	{"order_mode_claude", "string", "How your Claude order is followed" + modeHelp},
+	{"order_mode_codex", "string", "How your Codex order is followed" + modeHelp},
 	{"expiring_weekly_first", "boolean", "Automatic order: prefer accounts whose unused weekly allowance expires soonest."},
 	{"five_hour_headroom", "boolean", "Avoid starting conversations on accounts with little 5-hour allowance left."},
 	{"five_hour_min_remaining_pct", "integer", "Five-hour headroom: minimum % of the 5-hour window that must be left."},
