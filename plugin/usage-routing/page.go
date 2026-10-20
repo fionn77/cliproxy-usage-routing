@@ -29,10 +29,10 @@ type status struct {
 }
 
 type option struct {
-	Field  string        `json:"field"`
-	Label  string        `json:"label"`
-	On     bool          `json:"on"`
-	Detail string        `json:"detail"`
+	Field   string          `json:"field"`
+	Label   string          `json:"label"`
+	On      bool            `json:"on"`
+	Detail  string          `json:"detail"`
 	Inputs  []optionInput   `json:"inputs"`
 	Sources []optionSources `json:"sources"`
 	Note    string          `json:"note"`
@@ -52,10 +52,10 @@ type optionSources struct {
 // optionInput is a number field inside a rule's sentence, e.g. the 5-hour
 // headroom percentage, saved to the plugin config field of the same name.
 type optionInput struct {
-	Before string `json:"before"`
-	Field  string `json:"field"`
-	Value  int    `json:"value"`
-	Min    int    `json:"min"`
+	Before  string `json:"before"`
+	Field   string `json:"field"`
+	Value   int    `json:"value"`
+	Min     int    `json:"min"`
 	Max     int    `json:"max"`
 	After   string `json:"after"`
 	Default int    `json:"default"`
@@ -69,10 +69,10 @@ type limitField struct {
 }
 
 type provider struct {
-	Name             string    `json:"name"`
-	Preferred        string    `json:"preferred"`
-	Summary          string    `json:"summary"`
-	Accounts         []account `json:"accounts"`
+	Name              string      `json:"name"`
+	Preferred         string      `json:"preferred"`
+	Summary           string      `json:"summary"`
+	Accounts          []account   `json:"accounts"`
 	FirstChoiceField  string      `json:"first_choice_field"`
 	WeeklyChoiceField string      `json:"weekly_choice_field"`
 	FirstChoice       string      `json:"first_choice"`
@@ -229,6 +229,15 @@ func gap(w int, p paceView) *paceGap {
 func join(items []string) string { return strings.Join(items, ",") }
 
 func inc(i int) int { return i + 1 }
+
+// siteCount is the number of sites a rule lists across its providers.
+func siteCount(groups []optionSources) int {
+	n := 0
+	for _, g := range groups {
+		n += len(g.Sites)
+	}
+	return n
+}
 
 // width turns a remaining percentage into a bar width; -1 means unknown.
 // reserve is the part of the fill below an account's limit: allowance it
@@ -403,6 +412,8 @@ document.addEventListener('pointermove',function(e){if(e.pointerType!=='touch'){
 document.addEventListener('pointerdown',function(e){if(e.pointerType==='touch'){showTip(e);clearTimeout(tipTimer);tipTimer=setTimeout(function(){tip.hidden=true;},2500);}});
 document.addEventListener('scroll',function(){tip.hidden=true;},true);
 document.addEventListener('keydown',function(e){if(e.key==='Escape'&&drag){dragEnd(true);}});
+document.addEventListener('click',function(e){document.querySelectorAll('details.sites[open]').forEach(function(d){if(!d.contains(e.target)){d.open=false;}});});
+document.addEventListener('keydown',function(e){if(e.key!=='Escape'){return;}document.querySelectorAll('details.sites[open]').forEach(function(d){d.open=false;d.querySelector('summary').focus();});});
 document.addEventListener('pointermove',function(e){if(drag&&e.pointerId===drag.id){dragMove(e);}});
 document.addEventListener('pointerup',function(e){if(drag&&e.pointerId===drag.id){dragEnd(false);}});
 document.addEventListener('pointercancel',function(e){if(drag&&e.pointerId===drag.id){dragEnd(true);}});
@@ -475,7 +486,7 @@ var pageCSP = func() string {
 }()
 
 var page = template.Must(template.New("page").Funcs(template.FuncMap{
-	"width": width, "dict": dict, "join": join, "gap": gap, "reserve": reserve, "inc": inc,
+	"width": width, "dict": dict, "join": join, "gap": gap, "reserve": reserve, "inc": inc, "siteCount": siteCount,
 }).Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -483,17 +494,17 @@ var page = template.Must(template.New("page").Funcs(template.FuncMap{
 <style>
 :root{color-scheme:light;
  --ink:#0b0b0b;--ink2:#52514e;--muted:#6f6d68;--line:rgba(11,11,11,.10);--card:#fcfcfb;--track:#e1e0d9;
- --control:#fff;--control-border:#c8c7c2;
+ --control:#fff;--control-border:#c8c7c2;--pop:#fcfcfb;
  --fill:#2a78d6;--accent:#2a78d6;--accent-wash:rgba(42,120,214,.08);
  --good:#0ca30c;--warning:#fab219;--serious:#ec835a;--critical:#d03b3b;--neutral:#898781;
  --behind:#cf3a3a}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;
  --ink:#f0efec;--ink2:#c3c2b7;--muted:#aaa89f;--line:rgba(255,255,255,.10);--card:rgba(255,255,255,.03);--track:#2c2c2a;
- --control:#242421;--control-border:#55554e;
+ --control:#242421;--control-border:#55554e;--pop:#1d1d1b;
  --fill:#3987e5;--accent:#3987e5;--accent-wash:rgba(57,135,229,.10);--behind:#d94343}}
 :root[data-theme=dark]{color-scheme:dark;
  --ink:#f0efec;--ink2:#c3c2b7;--muted:#aaa89f;--line:rgba(255,255,255,.10);--card:rgba(255,255,255,.03);--track:#2c2c2a;
- --control:#242421;--control-border:#55554e;
+ --control:#242421;--control-border:#55554e;--pop:#1d1d1b;
  --fill:#3987e5;--accent:#3987e5;--accent-wash:rgba(57,135,229,.10);--behind:#d94343}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -521,8 +532,17 @@ form.setting .actions:not(:has(button:not([hidden]))){display:none}
 form.setting button.reset{display:inline-flex;align-items:center;gap:5px;margin:0;color:var(--ink2)}
 form.setting button.reset svg{width:12px;height:12px}
 form.setting button:hover{border-color:var(--accent)}
-.rule form.setting+p,.rule .sites+p{margin-top:6px;font-size:12px}
-.sites{display:grid;gap:6px;margin-top:8px}
+.rule form.setting+p,.rule .site-list p{margin-top:6px;font-size:12px}
+.rule details.sites{position:relative;margin:8px 0 0;padding-top:6px;border-top:1px solid var(--line)}
+.rule details.sites summary{display:flex;align-items:center;gap:5px;list-style:none;font-size:12px;font-weight:600;color:var(--ink2);border-radius:4px;user-select:none}
+.rule details.sites summary::-webkit-details-marker{display:none}
+.rule details.sites summary .chev{width:12px;height:12px;flex:none;color:var(--muted);transition:transform .15s}
+.rule details.sites[open] summary .chev{transform:rotate(90deg)}
+.rule details.sites summary .count{font-size:11px;font-weight:600;color:var(--ink2);background:var(--control);border:1px solid var(--control-border);border-radius:999px;padding:0 6px;font-variant-numeric:tabular-nums}
+.rule details.sites summary:hover .chev{color:var(--ink)}
+.rule details.sites summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.site-list{position:absolute;z-index:20;left:-13px;right:-13px;top:calc(100% + 6px);display:grid;gap:6px;padding:8px;background:var(--pop);border:1px solid var(--control-border);border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.35)}
+.site-list p{margin:2px 2px 0}
 .site-group{border:1px solid var(--line);border-radius:8px;padding:6px 8px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:12px}
 .site-group .who{flex-basis:100%;font-weight:600;color:var(--ink2)}
 .site-group a{color:var(--ink);text-decoration:none;background:var(--control);border:1px solid var(--control-border);border-radius:999px;padding:1px 8px}
@@ -692,7 +712,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{if or .Stopped (not .Enabled) .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if not .Enabled}}<span>Disabled</span>{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
 </section>{{end}}</div></div>{{end}}
 <details id="routing-settings" class="routing-settings"><summary>Routing settings <span class="settings-hint">Account selection and switching rules</span></summary>
-<div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{with .Sources}}<div class="sites">{{range .}}<div class="site-group{{if .Off}} off{{end}}"><span class="who">{{.Provider}}{{if .Off}} · off{{end}}</span>{{range .Sites}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}</div>{{end}}</div>{{end}}{{with .Note}}<p>{{.}}</p>{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>
+<div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{if .Sources}}<details class="sites"><summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Tracker sites<span class="count">{{siteCount .Sources}}</span></summary><div class="site-list">{{range .Sources}}<div class="site-group{{if .Off}} off{{end}}"><span class="who">{{.Provider}}{{if .Off}} · off{{end}}</span>{{range .Sites}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}</div>{{end}}{{with .Note}}<p>{{.}}</p>{{end}}</div></details>{{else}}{{with .Note}}<p>{{.}}</p>{{end}}{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>
 </details>
 <details id="table-view"><summary>Table view</summary>{{range .Providers}}<div class="wrap" data-key="{{.Name}}"><table><caption class="sub" style="text-align:left;text-transform:capitalize">{{.Name}}</caption>
 <tr><th>Account</th><th class="r">Limit</th><th class="r">Priority</th><th>Class</th><th class="r">5h left</th><th>5h resets</th><th class="r">Week left</th><th>Week resets</th><th>5h pace</th><th>Weekly pace</th><th>Why</th></tr>

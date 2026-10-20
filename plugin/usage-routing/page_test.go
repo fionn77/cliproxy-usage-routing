@@ -305,7 +305,8 @@ func TestRuleListsItsSitesPerProvider(t *testing.T) {
 	}
 	out := string(render(loadStatus(writeStatus(t, status{At: now.Format(time.RFC3339Nano), Options: []option{o}}), now)))
 	for _, want := range []string{`<div class="site-group"><span class="who">Codex</span><a href="https://codex-reset.com/" target="_blank" rel="noopener noreferrer">codex-reset.com</a></div>`,
-		`<div class="site-group off"><span class="who">Claude · off</span>`, `</div></div><p>0 skips a provider.</p>`} {
+		`<div class="site-group off"><span class="who">Claude · off</span>`, `Tracker sites<span class="count">2</span></summary>`,
+		`</div><p>0 skips a provider.</p></div></details>`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("rule card lacks %q", want)
 		}
