@@ -100,7 +100,7 @@ type watchView struct {
 	Effect       string        `json:"effect"`
 	Expected     string        `json:"expected"`
 	ExpectedText string        `json:"expected_text"`
-	There        string        `json:"there"`
+	Countdown    string        `json:"countdown"`
 	Warning      string        `json:"warning"`
 	Sources      []watchSource `json:"sources"`
 }
@@ -315,9 +315,12 @@ clock:new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle
 dnum:new Intl.DateTimeFormat('en-US',{day:'numeric'}),mon:new Intl.DateTimeFormat('en-US',{month:'short'}),key:new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit'}),
 stamp:new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}),
 full:new Intl.DateTimeFormat('en-GB',{dateStyle:'full',timeStyle:'long'})};}catch(e){}
+function left(ms){var m=Math.floor(ms/6e4);if(m<=0){return 'due now';}var d=Math.floor(m/1440),h=Math.floor(m/60)%24;m%=60;
+return 'in '+(d?d+' d'+(h?' '+h+' h':''):h?h+' h'+(m?' '+m+' min':''):m+' min');}
 function localize(root){if(!zoneFmt){return;}var now=new Date();
 root.querySelectorAll('time[data-f]').forEach(function(t){var at=new Date(t.getAttribute('datetime'));if(isNaN(at)){return;}var f=t.dataset.f,text;
 if(f==='moment'){var days=Math.abs(now-at)/864e5;text=zoneFmt.key.format(at)===zoneFmt.key.format(now)?zoneFmt.clock.format(at):days<6?zoneFmt.day.format(at):zoneFmt.dnum.format(at)+' '+zoneFmt.mon.format(at);}
+else if(f==='until'){text=left(at-now);}
 else if(f==='stamp'){text=zoneFmt.stamp.format(at).replace(/,/g,'');}else{text=zoneFmt.day.format(at);}
 text=text.replace(/,/g,'');if(t.textContent!==text){t.textContent=text;}var title=zoneFmt.full.format(at);if(t.title!==title){t.title=title;}});}
 function schedule(){clearTimeout(timer);timer=setTimeout(function(){refresh().finally(schedule);},1000);}
@@ -514,7 +517,7 @@ if(num.value===''||!Number.isInteger(n)||n<0||n>100){say('A limit is a whole num
 var on=cb.checked,v={};v[f.dataset.switch]=on;v[f.dataset.pct]=n;
 save(v,function(){f.dataset.savedOn=String(on);f.dataset.savedValue=String(n);sync();});});wired.set(f,sync);sync();});
 }
-localize(document);wireEditors();schedule();
+localize(document);wireEditors();schedule();setInterval(function(){localize(document);},20000);
 })();`
 
 // The script shows every <time data-f> in the viewer's time zone (localize);
@@ -594,6 +597,7 @@ form.setting button:hover{border-color:var(--accent)}
 .site-group a:hover{border-color:var(--accent)}
 .site-group.off{opacity:.6}
 .watch{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 12px;margin:0 0 12px;font-size:13px;color:var(--ink2)}
+.watch .left{font-weight:600;color:var(--ink)}
 .watch .bell{width:16px;height:16px;flex:none;color:var(--muted)}
 .watch.announced{border-color:var(--accent);background:var(--accent-wash)}.watch.announced .bell{color:var(--accent)}.watch.announced .wh{color:var(--ink);font-weight:600}
 .watch.down{border-left:3px solid var(--critical)}.watch.degraded{border-left:3px solid var(--warning)}
@@ -763,7 +767,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{if $.Stale}}<p class="warn">The last run is more than 15 minutes old; the controller may be stopped.</p>{{end}}
 {{range .Errors}}<p class="warn">{{.}}</p>{{end}}
 {{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note">{{if .ManualOrder}}Your order <span class="seg" role="group" aria-label="How your order is followed"><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="strict" aria-pressed="{{ne .OrderMode "preferred"}}" aria-describedby="tip-strict-{{.Name}}" disabled>Strict</button><span class="tip" role="tooltip" id="tip-strict-{{.Name}}"><b>Strict:</b> follows your order exactly.<span class="eg">Example: {{.ExampleFirst}} takes every new conversation until it is under the 5-hour headroom, used up or cooling down. Then {{.ExampleOther}} takes over, and {{.ExampleFirst}} comes back when its 5-hour window resets. That holds even if {{.ExampleOther}}'s weekly allowance runs out unused.</span></span><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="preferred" aria-pressed="{{eq .OrderMode "preferred"}}" aria-describedby="tip-preferred-{{.Name}}" disabled>Preferred</button><span class="tip" role="tooltip" id="tip-preferred-{{.Name}}"><b>Preferred:</b> follows your order unless that would waste allowance.<span class="eg">Example: in a quiet week, {{.ExampleOther}} still has 29% left on Tuesday and its week ends Thursday. Following your order, part of that would expire unused, so {{.ExampleOther}} takes new conversations until the rest is forecast to be used, then {{.ExampleFirst}} again.</span><span class="eg">In a busy week, when everything gets used anyway, it works like Strict. It learns your usage for 3 days first.</span></span></span> · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16v4M17 18h4"/></svg>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
-{{with .ResetWatch}}{{if ne .State "quiet"}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} ({{.There}}){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}</div>{{if .Sources}}<div class="wsrc">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div>{{end}}</div>{{end}}{{end}}
+{{with .ResetWatch}}{{if ne .State "quiet"}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} (<time class="left" datetime="{{.Expected}}" data-f="until">{{.Countdown}}</time>){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}</div>{{if .Sources}}<div class="wsrc">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div>{{end}}</div>{{end}}{{end}}
 {{if and (gt (len .Accounts) 1) .Orders}}<div class="orders" data-choices="{{join .Choices}}">{{range .Orders}}{{$label := .Label}}<div class="olist" data-key="order-{{.Field}}" data-order-field="{{.Field}}"><div class="otitle"><span>{{.Label}}</span><span class="hint" hidden>drag to reorder · drop onto a row to share it</span></div><div class="tiers">{{range $i, $t := .Tiers}}<div class="tier{{if gt (len $t) 1}} shared{{end}}" data-key="place-{{inc $i}}"><span class="place">{{inc $i}}</span><div class="chips">{{range $t}}<span class="chip{{if .Chosen}} chosen{{end}}" data-key="{{.Account}}" data-account="{{.Account}}" tabindex="0" role="button" aria-label="{{.Account}}, place {{inc $i}} in the {{$label}} order; drag or press the up and down arrow keys to move"{{if .Chosen}} title="New conversations start here"{{end}}><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{{.Account}}{{with .State}} <small>{{.}}</small>{{end}}</span>{{end}}</div></div>{{end}}</div></div>{{end}}</div>{{end}}
 <div class="accts">{{range .Accounts}}
 <section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}">

@@ -46,7 +46,7 @@ STATUSES = ["available", "cooling", "paused", "used_up", "off"]
 # what the card's reset line shows. Volatile text ("checked 2 min ago") stays out.
 RESET_KEYS = ("pending_key", "pending_text", "expected_by", "pause_limits", "reset_key", "reset_text",
               "banked_key", "banked_text", "down",
-              "state", "label", "at", "text", "url", "effect", "expected", "there", "warning", "problems")
+              "state", "label", "at", "text", "url", "effect", "expected", "warning", "problems")
 WATCH_STATES = ["announced", "quiet", "degraded", "down", "off"]
 PROBLEMS = {"down": "is not answering", "stale": "has stopped updating", "behind": "is falling behind"}
 BLOCKED = {"paused", "used_up"}

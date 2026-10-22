@@ -230,7 +230,10 @@ community trackers that follow those accounts. It is **off** by default
   the browser) with the announcer's beside it. An announcement
   without an expected time gets one from its words, read in
   `announcer_timezone` (San Francisco): "within 2 hours" is two hours after
-  the post, "today"/"by EOD PST" midnight there that day, "tomorrow" the next.
+  the post, "tomorrow before 10am PST" 10:00 Pacific the next day (PT, ET and
+  UTC are understood), "today"/"by EOD PST" midnight there that day,
+  "tomorrow" the next. The page and the card show it in your own zone with a
+  countdown ("in 9 h 12 min").
 - **Banked resets never act.** A reset you apply yourself (banked, "save for
   later") is reported and notified only; it never pauses limits. Use it when
   you choose, in the provider's usage settings.

@@ -340,12 +340,27 @@ def announcer_zone(cfg: dict) -> ZoneInfo:
 
 _WITHIN = re.compile(r"\bwithin (?:the )?(?:next )?(?:(an?|one|a few|few|\d+(?:\.\d+)?) ?)?(min\w*|hours?|hrs?)\b", re.I)
 _DAY_END = re.compile(r"\b(today|tonight|eod|end of (?:the )?day|this (?:afternoon|evening))\b", re.I)
+# A clock time: "10am", "10:30 pm", "17:00", "noon", with an optional zone ("before 10am PST").
+_CLOCK = re.compile(r"\b(?:(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b\.?|(\d{1,2}):(\d{2})\b|(noon|midday))"
+                    r"(?:\s*\(?\s*(p[sd]?t|pacific|e[sd]?t|eastern|utc|gmt)\b)?", re.I)
+_CLOCK_ZONES = {"pacific": "America/Los_Angeles", "eastern": "America/New_York", "utc": "UTC", "gmt": "UTC"}
+
+
+def _clock_zone(name: str | None, default: ZoneInfo) -> ZoneInfo:
+    """"PST" in October still means Pacific time (PDT): zones, not offsets."""
+    name = (name or "").lower()
+    if name.startswith("p"):
+        name = "pacific"
+    elif name.startswith("e"):
+        name = "eastern"
+    return ZoneInfo(_CLOCK_ZONES[name]) if name in _CLOCK_ZONES else default
 
 
 def expected_from_text(text: str, at: datetime, zone: ZoneInfo) -> datetime | None:
     """When an announcement says it lands, read in the announcer's time zone
     (OpenAI and Anthropic post from San Francisco): "within the hour" -> at + 1h,
-    "today"/"by EOD PST" -> end of that day there, "tomorrow" -> end of the next."""
+    "tomorrow before 10am PST" -> 10:00 Pacific the next day, "today"/"by EOD
+    PST" -> end of that day there, "tomorrow" -> end of the next."""
     match = _WITHIN.search(text)
     if match:
         word = (match.group(1) or "a").lower()          # "within the hour"
@@ -353,8 +368,25 @@ def expected_from_text(text: str, at: datetime, zone: ZoneInfo) -> datetime | No
         count = count if count is not None else float(word)
         unit = timedelta(minutes=1) if match.group(2).lower().startswith("min") else timedelta(hours=1)
         return at + count * unit
+    tomorrow = bool(re.search(r"\btomorrow\b", text, re.I))
+    clock = _CLOCK.search(text)
+    if clock:
+        hour, minute, half, hour24, minute24, noon, named = clock.groups()
+        if noon:
+            hour, minute = 12, 0
+        elif half:
+            hour, minute = int(hour) % 12 + (12 if half.lower() == "p" else 0), int(minute or 0)
+        else:
+            hour, minute = int(hour24), int(minute24)
+        if hour < 24 and minute < 60:
+            there = _clock_zone(named, zone)
+            day = at.astimezone(there).date() + timedelta(days=1 if tomorrow else 0)
+            landing = datetime.combine(day, datetime.min.time(), tzinfo=there).replace(hour=hour, minute=minute)
+            if landing <= at and not tomorrow:
+                landing += timedelta(days=1)            # "at 9am" posted in the evening
+            return landing.astimezone(timezone.utc)
     local = at.astimezone(zone)
-    if re.search(r"\btomorrow\b", text, re.I):
+    if tomorrow:
         local += timedelta(days=1)
     elif not _DAY_END.search(text):
         return None
@@ -490,7 +522,8 @@ def merge(state: dict, provider: str, source: str, events: list[dict], now: date
                 old["sources"].append(source)
             if at < parse_time(old["at"]):
                 old["at"] = at.isoformat()
-            if expected and not old.get("expected_by"):
+            # The earliest reading wins (a tracker's own time, or a better reading of the text).
+            if expected and (not old.get("expected_by") or expected < parse_time(old["expected_by"])):
                 old["expected_by"] = expected.isoformat()
     if seeding:
         known.append(source)

@@ -13,7 +13,7 @@
  *   link: https://...                    # optional; default the status_url the controller publishes
  *   reset_watch: false                   # optional; hide the reset watch line (sensor.cliproxy_<provider>_reset_watch)
  */
-const VERSION = "1.4.3";
+const VERSION = "1.4.4";
 const ORDER = ["claude", "codex"];
 const PACE = {
   exhausted: ["Limit reached: no allowance left until this window resets", '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>'],
@@ -47,12 +47,22 @@ function moment(iso, now) {
 function watchLine(w, now) {
   if (!w || !w.label) return "";
   const head = `${esc(w.label)}${w.at ? ` ${esc(moment(w.at, now))}` : ""}${w.text ? `: “${esc(w.text)}”` : ""}`;
-  const detail = [w.effect ? `${esc(w.effect)}${w.expected ? `, expected by ${esc(moment(w.expected, now))} (${esc(w.there)})` : ""}.` : "",
+  const detail = [w.effect ? `${esc(w.effect)}${w.expected ? `, expected by ${esc(moment(w.expected, now))} (<b>${esc(left(w.expected, now))}</b>)` : ""}.` : "",
     w.warning ? esc(w.warning) : ""].filter(Boolean).join(" ");
   const link = (url, body) => (/^https:\/\//.test(url || "") ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>` : body);
   const dots = (w.sources || []).map((src) => `<span class="src ${esc(src.state)}" title="${esc(src.name)}: ${esc(src.state)}"><i></i>${esc(src.name)}</span>`).join("");
   return `<div class="watch ${esc(w.state)}"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">${link(w.url, head)}</span>${
     detail ? ` <span class="wd">${detail}</span>` : ""}</div>${dots ? `<div class="wsrc">${dots}</div>` : ""}</div>`;
+}
+
+/* Time left: "in 9 h 12 min", "in 12 min", "in 2 d 3 h". */
+function left(iso, now) {
+  let m = Math.floor((new Date(iso) - now) / 6e4);
+  if (Number.isNaN(m)) return "";
+  if (m <= 0) return "due now";
+  const d = Math.floor(m / 1440), h = Math.floor(m / 60) % 24;
+  m %= 60;
+  return `in ${d ? `${d} d${h ? ` ${h} h` : ""}` : h ? `${h} h${m ? ` ${m} min` : ""}` : `${m} min`}`;
 }
 
 function until(iso, now) {

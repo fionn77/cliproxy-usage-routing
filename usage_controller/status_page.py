@@ -244,15 +244,17 @@ def _moment(iso: str | None, now: datetime) -> str:
     return f"{at:%a %H:%M}" if abs((today - at).days) < 6 else f"{at.day} {at:%b}"
 
 
-def _there(iso: str, zone: str | None) -> str:
-    """The same moment where the announcer is: "00:00 in San Francisco"."""
-    try:
-        tz = ZoneInfo(zone or "America/Los_Angeles")
-    except (ZoneInfoNotFoundError, ValueError):
-        tz = ZoneInfo("America/Los_Angeles")
-    place = (zone or "America/Los_Angeles").rsplit("/", 1)[-1].replace("_", " ")
-    place = "San Francisco" if place == "Los Angeles" else place
-    return f"{datetime.fromisoformat(iso).astimezone(tz):%H:%M} in {place}"
+def countdown(iso: str, now: datetime) -> str:
+    """Time left until a moment: "in 9 h 12 min", "in 12 min", "in 2 d 3 h"."""
+    minutes = int((datetime.fromisoformat(iso) - now).total_seconds() // 60)
+    if minutes <= 0:
+        return "due now"
+    days, hours, mins = minutes // 1440, minutes // 60 % 24, minutes % 60
+    if days:
+        return f"in {days} d {hours} h" if hours else f"in {days} d"
+    if hours:
+        return f"in {hours} h {mins} min" if mins else f"in {hours} h"
+    return f"in {mins} min"
 
 
 def _ago(iso: str | None, now: datetime) -> str:
@@ -293,7 +295,7 @@ def watch_view(w: dict | None, now: datetime) -> dict | None:
             "text": pending["text"] if pending else "", "url": (pending or {}).get("url") or "",
             "effect": ("Limits paused until it lands" if w.get("pause_limits") else "Limits unchanged") if pending else "",
             "expected": expected, "expected_text": _moment(expected, now) if expected else "",
-            "there": _there(expected, w.get("announcer_timezone")) if expected else "",
+            "countdown": countdown(expected, now) if expected else "",
             "warning": "No reset source has answered for over an hour." if down and pending else "",
             # Source dots only when they explain a problem.
             "sources": [{"name": src["name"],

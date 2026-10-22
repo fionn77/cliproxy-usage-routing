@@ -228,12 +228,12 @@ func TestResetWatchLine(t *testing.T) {
 		Providers: []provider{{Name: "codex", Accounts: []account{{Account: "codex-plus", Enabled: true}},
 			ResetWatch: &watchView{State: "announced", Label: "Reset announced", At: "2026-10-17T16:21:13+00:00",
 				AtText: "18:21", Text: "Landing <b>today</b>", Effect: "Limits paused until it lands",
-				Expected: "2026-10-18T07:00:00+00:00", ExpectedText: "Sun 09:00", There: "00:00 in San Francisco",
+				Expected: "2026-10-18T07:00:00+00:00", ExpectedText: "Sun 09:00", Countdown: "in 14 h",
 				URL: "https://x.com/thsottiaux/status/2111492738025959922"}}}})
 	out := string(render(loadStatus(path, now)))
 	for _, want := range []string{`class="watch announced"`, `href="https://x.com/thsottiaux/status/2111492738025959922"`,
 		`rel="noopener noreferrer"`, `Reset announced <time datetime="2026-10-17T16:21:13&#43;00:00" data-f="moment">18:21</time>: “Landing &lt;b&gt;today&lt;/b&gt;”`,
-		`Limits paused until it lands, expected by <time datetime="2026-10-18T07:00:00&#43;00:00" data-f="moment">Sun 09:00</time> (00:00 in San Francisco).`} {
+		`Limits paused until it lands, expected by <time datetime="2026-10-18T07:00:00&#43;00:00" data-f="moment">Sun 09:00</time> (<time class="left" datetime="2026-10-18T07:00:00&#43;00:00" data-f="until">in 14 h</time>).`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("reset watch line lacks %q", want)
 		}

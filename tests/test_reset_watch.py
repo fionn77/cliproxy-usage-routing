@@ -168,7 +168,27 @@ class AnnouncedTimes(unittest.TestCase):
         self.assertEqual(self.expected("Reset lands tomorrow", "2026-10-17T16:21:00+00:00"),
                          "2026-10-19T07:00:00+00:00")
 
-    def test_page_shows_both_times(self):
+    def test_clock_times(self):
+        # Posted 23:55 in San Francisco: "tomorrow before 10am PST" is 10:00 Pacific (PDT) the next day.
+        self.assertEqual(self.expected("Lands tomorrow before 10am PST.", "2026-10-22T06:55:54+00:00"),
+                         "2026-10-22T17:00:00+00:00")
+        self.assertEqual(self.expected("Resetting at 2:30pm ET today", "2026-10-22T12:00:00+00:00"),
+                         "2026-10-22T18:30:00+00:00")
+        # No day word and the time has passed there: the next one.
+        self.assertEqual(self.expected("Reset by 9am", "2026-10-22T20:00:00+00:00"), "2026-10-23T16:00:00+00:00")
+        self.assertEqual(self.expected("Lands at noon PT", "2026-12-01T10:00:00+00:00"), "2026-12-01T20:00:00+00:00")
+        self.assertEqual(self.expected("Lands tomorrow at 17:00 UTC", "2026-10-22T10:00:00+00:00"),
+                         "2026-10-23T17:00:00+00:00")
+
+    def test_a_better_reading_corrects_a_stored_time(self):
+        now = datetime(2026, 10, 22, 7, 0, tzinfo=timezone.utc)
+        state = {"seeded": {"codex": ["s"]}}
+        post = {"kind": "announced", "id": "x1", "at": "2026-10-22T06:55:54+00:00", "text": "t"}
+        rw.merge(state, "codex", "s", [{**post, "expected_by": "2026-10-23T07:00:00+00:00"}], now)
+        rw.merge(state, "codex", "s", [{**post, "expected_by": "2026-10-22T17:00:00+00:00"}], now)
+        self.assertEqual(next(iter(state["events"]["codex"].values()))["expected_by"], "2026-10-22T17:00:00+00:00")
+
+    def test_page_shows_local_time_and_countdown(self):
         now = datetime(2026, 10, 17, 17, 0, tzinfo=timezone.utc)
         w = {"enabled": True, "sources": [], "pause_limits": True, "announcer_timezone": "America/Los_Angeles",
              "pending": {"key": "announced:x1", "at": "2026-10-17T16:21:13+00:00", "text": "Landing today",
@@ -177,8 +197,9 @@ class AnnouncedTimes(unittest.TestCase):
         # The page shows the viewer's zone from the ISO times; the server text is Berlin time here.
         self.assertEqual((view["label"], view["at"], view["at_text"]),
                          ("Reset announced", "2026-10-17T16:21:13+00:00", "18:21"))
-        self.assertEqual((view["effect"], view["expected_text"], view["there"]),
-                         ("Limits paused until it lands", "Sun 09:00", "00:00 in San Francisco"))
+        self.assertEqual((view["effect"], view["expected_text"], view["countdown"]),
+                         ("Limits paused until it lands", "Sun 09:00", "in 14 h"))
+        self.assertNotIn("there", view)
 
 
 class Banked(unittest.TestCase):
@@ -432,8 +453,8 @@ class HomeAssistantSensor(unittest.TestCase):
                          "url": "https://x.com/thsottiaux/status/1", "expected_by": "2026-10-18T07:00:00+00:00"}}, T)
         status = {"providers": [{"name": "codex", "accounts": [], "reset_watch": view}]}
         p = ha.model(status)["codex"]
-        self.assertEqual((p["reset_watch"]["state"], p["reset_watch"]["there"], p["reset_watch"]["sources"]),
-                         ("announced", "00:00 in San Francisco", []))   # dots only when sources are down
+        self.assertEqual((p["reset_watch"]["state"], p["reset_watch"]["expected"], p["reset_watch"]["sources"]),
+                         ("announced", "2026-10-18T07:00:00+00:00", []))   # the card counts down itself   # dots only when sources are down
         config = ha.discovery(ha.model(status))["homeassistant/sensor/cliproxy_codex/reset_watch/config"]
         self.assertEqual((config["options"], config["json_attributes_topic"]),
                          (ha.WATCH_STATES, "cliproxy/usage/provider/codex"))
