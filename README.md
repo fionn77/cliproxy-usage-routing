@@ -468,7 +468,10 @@ is a minimal stdlib MQTT 3.1.1 client.
 - **Notifications:** transitions go to `cliproxy/usage/event` (QoS 1, not
   retained): an account paused at its limit or used up (with the reset time),
   available again, or a provider with no usable account left (high importance,
-  `CLIProxy alerts` channel). Ordinary drift sends nothing. Each account and
+  `CLIProxy alerts` channel). An account counts as available again only when
+  both its 5-hour and weekly windows are known to have room; an account with a
+  used-up window is not usable even while the proxy calls it cooling, and an
+  unknown reading changes nothing. Ordinary drift sends nothing. Each account and
   provider has its own `tag`, so a newer message replaces the older one.
 - **Dashboard card:** `ha-card/cliproxy-usage-card.js`
   (`type: custom:cliproxy-usage-card`) draws the Usage routing cards from the

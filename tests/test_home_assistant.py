@@ -182,6 +182,36 @@ class Events(unittest.TestCase):
         events = ha.events(before, ha.model(base()), NOW)
         self.assertEqual([(e["kind"], e["message"]) for e in events], [("account_back", "5h 80% left, week 70% left.")])
 
+    def test_back_only_when_both_windows_have_room(self):
+        def gmail(**fields):
+            def change(s):
+                s["providers"][0]["accounts"][1].update(**fields)
+            return self.after(change)
+        used_up = gmail(**{"class": "exhausted", "five_pct": 0.0, "week_pct": 0.0})
+        # The 5-hour window resets, the week is still used up; the proxy calls it cooling.
+        cooling = gmail(**{"class": "cooling", "five_pct": 100.0, "week_pct": 0.0})
+        self.assertEqual(ha.events(used_up, cooling, NOW), [])
+        self.assertFalse(cooling["claude"]["accounts"]["claude-gmail"]["routing"])
+        unknown = gmail(**{"five_pct": None, "week_pct": None})
+        self.assertEqual(ha.events(cooling, unknown, NOW), [])  # a failed usage check keeps waiting
+        again = gmail(**{"class": "exhausted", "five_pct": 100.0, "week_pct": 0.0})
+        self.assertEqual(ha.events(unknown, again, NOW), [])     # and is not "used up" a second time
+        back = ha.model(base())
+        events = ha.events(again, back, NOW)
+        self.assertEqual([(e["kind"], e["message"]) for e in events],
+                         [("account_back", "5h 100% left, week 100% left.")])
+
+    def test_provider_stays_down_while_its_only_account_is_spent(self):
+        def codex(**fields):
+            def change(s):
+                s["providers"][1]["accounts"][0].update(**fields)
+            return self.after(change)
+        down = codex(**{"class": "exhausted", "five_pct": 0.0})
+        cooling = codex(**{"class": "cooling", "five_pct": 0.0})
+        self.assertEqual(cooling["codex"]["available"], 0)
+        self.assertEqual(cooling["codex"]["next_back"], "2026-10-17T11:20:00+00:00")
+        self.assertEqual(ha.events(down, cooling, NOW), [])
+
     def test_provider_down_replaces_account_events_and_comes_back(self):
         def down(s):
             s["providers"][1]["accounts"][0].update(klass="exhausted", five_pct=0.0)

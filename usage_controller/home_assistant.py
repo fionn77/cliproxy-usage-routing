@@ -50,6 +50,7 @@ RESET_KEYS = ("pending_key", "pending_text", "expected_by", "pause_limits", "res
 WATCH_STATES = ["announced", "quiet", "degraded", "down", "off"]
 PROBLEMS = {"down": "is not answering", "stale": "has stopped updating", "behind": "is falling behind"}
 BLOCKED = {"paused", "used_up"}
+USABLE = ("available", "cooling")
 # The Usage routing page as reachable from the phone (optional): the card's
 # header link and the notification tap target.
 STATUS_URL = os.environ.get("CLIPROXY_STATUS_URL", "")
@@ -81,15 +82,33 @@ def lowest(a: dict) -> float | None:
     return min(known) if known else None
 
 
+def spent(five: float | None, week: float | None) -> bool:
+    """A window is known to be used up (0% left)."""
+    return any(v is not None and v <= 0 for v in (five, week))
+
+
+def waiting(a: dict) -> bool | None:
+    """A model() account without room for new requests: True while it is blocked
+    or a window is used up (the proxy may still call it cooling), False once it is
+    usable with both windows known to have room, None while usage is unknown."""
+    if a["status"] in BLOCKED or spent(a["five_left"], a["week_left"]):
+        return True
+    if a["status"] in USABLE and a["five_left"] is not None and a["week_left"] is not None:
+        return False
+    return None
+
+
 def back_at(a: dict, status: str) -> str | None:
-    """When a blocked account is expected to be usable again."""
+    """When an account without room is expected to be usable again: a paused one
+    when its limit ends, otherwise once every used-up window has reset."""
+    if status == "off":
+        return None
     if status == "paused" and a.get("stopped_until"):
         return a["stopped_until"]
     windows = [(a.get("five_pct"), a.get("five_reset_iso")), (a.get("week_pct"), a.get("week_reset_iso"))]
-    if status == "used_up":
-        spent = [at for pct, at in windows if at and pct is not None and pct <= 0]
-        if spent:
-            return max(spent)
+    used_up = [at for pct, at in windows if at and pct is not None and pct <= 0]
+    if used_up:
+        return max(used_up)
     if status in BLOCKED:
         known = [at for _, at in windows if at]
         return min(known) if known else None
@@ -130,7 +149,8 @@ def model(status: dict) -> dict:
                 "status": state, "five_left": a.get("five_pct"), "week_left": a.get("week_pct"),
                 "left": lowest(a), "five_reset": minute(a.get("five_reset_iso")),
                 "week_reset": minute(a.get("week_reset_iso")), "back_at": minute(back_at(a, state)),
-                "routing": bool(a.get("preferred")) and state not in BLOCKED | {"off"},
+                "routing": bool(a.get("preferred")) and state in USABLE
+                           and not spent(a.get("five_pct"), a.get("week_pct")),
                 "rank": a.get("rank"), "limit": a.get("limit") or "off",
                 "reason": "; ".join(a.get("reasons") or []), "window": spent_window(a),
                 "five_pace": (a.get("five_pace") or {}).get("label"),
@@ -151,8 +171,9 @@ def model(status: dict) -> dict:
                 "five_place": a.get("five_place"), "week_place": a.get("week_place"),
                 **({"status_url": STATUS_URL} if STATUS_URL else {}),
             }
-        usable = [n for n, a in accounts.items() if a["status"] in ("available", "cooling")]
-        backs = sorted((a["back_at"], n) for n, a in accounts.items() if a["status"] in BLOCKED and a["back_at"])
+        # Unknown usage counts as usable: a failed usage check is no outage.
+        usable = [n for n, a in accounts.items() if a["status"] in USABLE and not spent(a["five_left"], a["week_left"])]
+        backs = sorted((a["back_at"], n) for n, a in accounts.items() if a["back_at"])
         # Without a fresh decision (usage unknown) the proxy's first tier still routes.
         ranked = sorted((int(a["rank"]), n) for n, a in accounts.items()
                         if n in usable and str(a["rank"]).isdigit())
@@ -329,8 +350,24 @@ def banked_events(provider: str, name: str, a: dict, was: dict, now: datetime) -
     return []
 
 
+def carry_waiting(before: dict, after: dict) -> None:
+    """Record each account's `waiting` on `after`; while usage is unknown it keeps
+    the previous snapshot's answer, so a failed usage check sends nothing."""
+    for provider, p in after.items():
+        old = (before.get(provider) or {}).get("accounts", {})
+        for name, a in p["accounts"].items():
+            was, now_waiting = old.get(name), waiting(a)
+            if now_waiting is None:
+                now_waiting = bool(was) and was.get("waiting", waiting(was) or False)
+            a["waiting"] = now_waiting
+
+
 def events(before: dict, after: dict, now: datetime) -> list[dict]:
-    """Notifications for transitions between two snapshots (model() output)."""
+    """Notifications for transitions between two snapshots (model() output).
+
+    An account is back only once both of its windows have room: a reset 5-hour
+    window does not help while the week is used up."""
+    carry_waiting(before, after)
     out = []
     for provider, p in after.items():
         old = before.get(provider)
@@ -353,21 +390,21 @@ def events(before: dict, after: dict, now: datetime) -> list[dict]:
             continue
         for name, a in p["accounts"].items():
             was = old["accounts"].get(name)
-            if was is not None:
-                out += banked_events(provider, name, a, was, now)
-            if was is None or was["status"] == a["status"]:
+            if was is None:
                 continue
+            out += banked_events(provider, name, a, was, now)
+            was_waiting = was.get("waiting", waiting(was) or False)
             tag = f"cliproxy-{slug(name)}"
             back = local_time(a["back_at"], now)
             if a["status"] == "paused" and was["status"] != "paused":
                 detail = a["reason"].removeprefix("limit: ") or "limit reached"
                 out.append(_event("account_paused", f"{name} paused at its limit",
                                   f"{detail}. Back {back}.", tag, provider=provider, account=name))
-            elif a["status"] == "used_up" and was["status"] not in BLOCKED:
+            elif a["status"] == "used_up" and was["status"] != "used_up" and not was_waiting:
                 out.append(_event("account_used_up", f"{name} used up",
                                   f"{a['window']} allowance used up. Resets {back}.", tag,
                                   provider=provider, account=name))
-            elif was["status"] in BLOCKED and a["status"] in ("available", "cooling"):
+            elif was_waiting and not a["waiting"]:
                 out.append(_event("account_back", f"{name} available again",
                                   f"5h {pct(a['five_left'])} left, week {pct(a['week_left'])} left.", tag,
                                   provider=provider, account=name))
@@ -381,6 +418,8 @@ def digest(payload) -> str:
 def plan(status: dict, state: dict, now: datetime) -> tuple[list, list, dict]:
     """(retained messages, events, snapshot) still to send for this status."""
     providers = model(status)
+    before = state.get("snapshot")
+    carry_waiting(before or {}, providers)
     wanted = {**discovery(providers), **image_discovery(), **states(providers)}
     sent = state.get("sent", {})
     stamp = now.timestamp()
@@ -392,7 +431,6 @@ def plan(status: dict, state: dict, now: datetime) -> tuple[list, list, dict]:
             messages.append((topic, payload))
     # Entities of a removed account: an empty retained message deletes them.
     messages += [(topic, None) for topic in sent if topic not in wanted]
-    before = state.get("snapshot")
     return messages, (events(before, providers, now) if before is not None else []), providers
 
 
