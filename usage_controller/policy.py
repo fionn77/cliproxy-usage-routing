@@ -60,7 +60,7 @@ DEFAULTS = {
         # conversation stays on its account while it sends a request at least
         # this often; idle longer, it follows the current priorities. Off:
         # the proxy's own setting is left alone. Proxy-wide (every provider).
-        "session_hold": {"enabled": False, "minutes": 60},
+        "session_hold": {"enabled": False, "minutes": 10},
         # Early resets announced on X, read from free community trackers
         # (reset_watch.py). sources: per provider, catalog names or URLs, the
         # first is the main one; every one is checked each check_minutes

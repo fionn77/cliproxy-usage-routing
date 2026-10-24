@@ -200,7 +200,7 @@ The proxy keeps a conversation on the account it started on (session
 affinity) until it has been idle for the session-affinity TTL, 1 hour by
 default. Every request resets that timer, including each tool step of a
 working agent. The **Conversation hold** card in Routing settings sets it in
-minutes (`session_hold`, `session_hold_minutes`, 1–10080); the controller
+minutes (`session_hold`, `session_hold_minutes`, 1–10080, default 10); the controller
 writes `routing.session-affinity-ttl` through the v8 config API and the proxy
 applies it without a restart. Off (default) leaves the proxy's own value.
 

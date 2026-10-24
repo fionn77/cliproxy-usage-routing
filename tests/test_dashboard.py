@@ -127,7 +127,7 @@ class DashboardFields(unittest.TestCase):
                     if o["field"] == "session_hold")
         self.assertFalse(card["on"])
         self.assertEqual(card["inputs"][0]["field"], "session_hold_minutes")
-        self.assertEqual(card["inputs"][0]["default"], 60)
+        self.assertEqual(card["inputs"][0]["default"], 10)
         self.assertIn("Proxy now: 1 h.", card["note"])
         policy["rules"]["session_hold"] = {"enabled": True, "minutes": 10}
         card = next(o for o in status_page.options(policy, {"affinity": True, "ttl": "10m"})
