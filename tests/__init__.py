@@ -1,5 +1,5 @@
 # Tests never read or write the live policy file: point it at a throwaway path
-# before usage_controller.policy computes POLICY_PATH on import.
+# (usage_controller.policy reads it when used, so import order does not matter).
 import os
 import tempfile
 

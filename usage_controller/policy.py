@@ -14,8 +14,14 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-POLICY_PATH = Path(os.environ.get("CLIPROXY_USAGE_POLICY",
-                                  Path.home() / ".config/cliproxy-usage/policy.json"))
+# None: CLIPROXY_USAGE_POLICY or the default, read when used, so tests that set
+# the variable after this import still never touch the live file.
+POLICY_PATH: Path | None = None
+
+
+def policy_path() -> Path:
+    return POLICY_PATH or Path(os.environ.get("CLIPROXY_USAGE_POLICY",
+                                              Path.home() / ".config/cliproxy-usage/policy.json"))
 
 DEFAULTS = {
     "version": 1,
@@ -300,7 +306,7 @@ def _merge(base: dict, extra: dict) -> dict:
 
 
 def load(path: Path | None = None) -> dict:
-    path = path or POLICY_PATH  # looked up at call time so tests can patch it
+    path = path or policy_path()
     data = json.loads(path.read_text()) if path.exists() else {}
     policy = _merge(DEFAULTS, data)
     validate(policy)
@@ -308,7 +314,7 @@ def load(path: Path | None = None) -> dict:
 
 
 def save(policy: dict, path: Path | None = None) -> None:
-    path = path or POLICY_PATH
+    path = path or policy_path()
     validate(policy)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".policy-")
