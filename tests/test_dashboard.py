@@ -117,7 +117,27 @@ class DashboardFields(unittest.TestCase):
         self.assertEqual(f("five-hour-headroom", "min_remaining_pct"), "five_hour_min_remaining_pct")
         self.assertEqual(f("anti-flapping", "margin_pct"), "anti_flapping_margin_pct")
         self.assertIsNone(f("expiring-weekly-first", "min_hours"))  # file-only setting
+        self.assertEqual(f("session-hold"), "session_hold")
+        self.assertEqual(f("session-hold", "minutes"), "session_hold_minutes")
         self.assertIsNone(f("teleport"))
+
+    def test_conversation_hold_card_shows_the_proxy_value(self):
+        policy = sample_policy()
+        card = next(o for o in status_page.options(policy, {"affinity": True, "ttl": "1h"})
+                    if o["field"] == "session_hold")
+        self.assertFalse(card["on"])
+        self.assertEqual(card["inputs"][0]["field"], "session_hold_minutes")
+        self.assertEqual(card["inputs"][0]["default"], 60)
+        self.assertIn("Proxy now: 1 h.", card["note"])
+        policy["rules"]["session_hold"] = {"enabled": True, "minutes": 10}
+        card = next(o for o in status_page.options(policy, {"affinity": True, "ttl": "10m"})
+                    if o["field"] == "session_hold")
+        self.assertIn("Proxy now: 10 min.", card["note"])
+        card = next(o for o in status_page.options(policy, {"affinity": False, "ttl": "10m"})
+                    if o["field"] == "session_hold")
+        self.assertIn("affinity is off", card["note"])
+        self.assertIsNone(policy_mod._coerce("session_hold_minutes", 0))
+        self.assertEqual(policy_mod._coerce("session_hold_minutes", 10080), 10080)
 
     def test_plugin_declares_the_same_fields(self):
         source = (Path(__file__).resolve().parents[1] / "plugin/usage-routing/main.go").read_text()
@@ -239,7 +259,7 @@ class StatusPage(unittest.TestCase):
             self.assertNotIn(name, text)
         self.assertIn("(unnamed account)", text)
         self.assertEqual([o["field"] for o in data["options"]],
-                         ["controller", "expiring_weekly_first", "five_hour_headroom", "anti_flapping", "reset_overrides",
+                         ["controller", "expiring_weekly_first", "five_hour_headroom", "anti_flapping", "session_hold", "reset_overrides",
                           "reset_watch", "reset_watch_spend_reserve"])
         self.assertEqual(work["five_limit"], {"field": "limit_claude_work_five_hour",
                          "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15})

@@ -194,6 +194,24 @@ points are not drawn. The fill below an enabled limit (the reserve the
 account cannot use) is faded and follows the limit line while it is dragged.
 Hovering over or tapping a bar explains the part under the pointer.
 
+## Conversation hold
+
+The proxy keeps a conversation on the account it started on (session
+affinity) until it has been idle for the session-affinity TTL, 1 hour by
+default. Every request resets that timer, including each tool step of a
+working agent. The **Conversation hold** card in Routing settings sets it in
+minutes (`session_hold`, `session_hold_minutes`, 1–10080); the controller
+writes `routing.session-affinity-ttl` through the v8 config API and the proxy
+applies it without a restart. Off (default) leaves the proxy's own value.
+
+Set it just above the provider's prompt cache (Claude's default cache lasts 5
+minutes, so 10 minutes): a conversation that is idle longer has lost its cache
+anyway, and then follows the current priorities instead of draining a fallback
+account. The TTL is proxy-wide, so it applies to every provider; providers
+that keep a cache for hours (Codex) would rather hold longer. Changing the
+value rebuilds the proxy's selector, so each open conversation moves to the
+current first account once.
+
 ## Reset watch: early resets announced on X
 
 Providers sometimes reset every subscriber's usage early and say so on X

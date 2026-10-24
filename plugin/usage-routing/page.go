@@ -360,7 +360,7 @@ function loadEdits(){try{var h=JSON.parse(sessionStorage.getItem(EDITS_KEY)||'')
 function currentConfig(){try{return JSON.parse(document.getElementById('status-content').dataset.config||'{}');}catch(e){return {};}}
 var NAMES={controller:'Controller',usage_refresh_seconds:'Usage updates',expiring_weekly_first:'Expiring weekly first',five_hour_headroom:'5-hour headroom',
 five_hour_min_remaining_pct:'5-hour headroom %',five_hour_reset_grace_minutes:'5-hour headroom grace',anti_flapping:'Anti-flapping',anti_flapping_margin_pct:'Anti-flapping margin',
-anti_flapping_min_interval_minutes:'Anti-flapping interval',reset_overrides:'Reset overrides',reset_watch:'Reset watch',reset_watch_spend_reserve:'Spend held-back usage',
+anti_flapping_min_interval_minutes:'Anti-flapping interval',session_hold:'Conversation hold',session_hold_minutes:'Conversation hold minutes',reset_overrides:'Reset overrides',reset_watch:'Reset watch',reset_watch_spend_reserve:'Spend held-back usage',
 reset_watch_codex_minutes:'Reset watch: Codex checks',reset_watch_claude_minutes:'Reset watch: Claude checks'};
 function cap(t){return t.charAt(0).toUpperCase()+t.slice(1);}
 function describe(values){var f=Object.keys(values),m;

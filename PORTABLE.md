@@ -39,7 +39,8 @@ confirmed on a fresh install.
 - `plugins.enabled: true`; the plugin's settings live in
   `plugins.configs.usage-routing`.
 - The controller writes auth-file `priority` and `disabled` through the
-  Management API; nothing else.
+  Management API and, only while Conversation hold is on,
+  `routing.session-affinity-ttl` (v8 config API); nothing else.
 
 ## 4. Users, files and state
 
@@ -138,3 +139,7 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
 - 2026-10-18: The Usage routing page shows times in each viewer's browser
   time zone (`<time>` elements, the server zone as fallback); `install.sh`
   prints the detected server zone and warns on UTC.
+- 2026-10-24: Optional Conversation hold (`rules.session_hold`, off by
+  default): the controller sets the proxy's `routing.session-affinity-ttl`
+  through `PUT /v8/management/config/routing/session-affinity-ttl`; off leaves
+  the proxy's own value alone.

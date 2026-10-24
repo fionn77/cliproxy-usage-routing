@@ -135,6 +135,15 @@ class FakeAPI:
         self.plugin = {**(self.plugin or {}), **values}
         self.writes.append(("plugin", dict(values)))
 
+    affinity, ttl, ttl_writes = True, "1h", None
+
+    def session_hold(self):
+        return self.affinity, self.ttl
+
+    def set_session_hold(self, ttl):
+        self.ttl_writes = (self.ttl_writes or []) + [ttl]
+        self.ttl = ttl
+
     def set_disabled(self, name, disabled):
         self.writes.append((name, "off" if disabled else "on"))
         for f in self.files:
@@ -190,6 +199,35 @@ class Cycle(unittest.TestCase):
         self.assertEqual(api.writes, [])
         self.assertFalse(controller.STATE_PATH.exists())
         self.assertEqual(report["writes"], {})
+
+    def test_conversation_hold_off_leaves_the_proxy_alone(self):
+        api = FakeAPI(files(), BODIES)
+        report = controller.cycle(self.policy, dry_run=False, now=NOW, api=api)
+        self.assertIsNone(api.ttl_writes)
+        self.assertEqual(report["session_hold"], {"affinity": True, "ttl": "1h", "changed": None})
+
+    def test_conversation_hold_sets_the_proxy_once(self):
+        self.policy["rules"]["session_hold"] = {"enabled": True, "minutes": 10}
+        api = FakeAPI(files(), BODIES)
+        api.ttl = ""                                        # proxy default (1h)
+        report = controller.cycle(self.policy, dry_run=False, now=NOW, api=api)
+        self.assertEqual(api.ttl_writes, ["10m"])
+        self.assertEqual(report["session_hold"]["changed"], "1h (default) -> 10m")
+        api.ttl = "0h10m0s"                                 # same duration, other spelling
+        report = controller.cycle(self.policy, dry_run=False, now=NOW + timedelta(minutes=1), api=api)
+        self.assertEqual(api.ttl_writes, ["10m"])
+        self.assertIsNone(report["session_hold"]["changed"])
+        controller.cycle(self.policy, dry_run=True, now=NOW + timedelta(minutes=2), api=api)
+        self.policy["enabled"] = False                      # master switch off: no writes
+        self.policy["rules"]["session_hold"]["minutes"] = 20
+        controller.cycle(self.policy, dry_run=False, now=NOW + timedelta(minutes=3), api=api)
+        self.assertEqual(api.ttl_writes, ["10m"])
+
+    def test_go_durations(self):
+        self.assertEqual(controller.duration_minutes("1h30m"), 90)
+        self.assertEqual(controller.duration_minutes(""), 60)
+        self.assertEqual(controller.duration_minutes("90s"), 1.5)
+        self.assertIsNone(controller.duration_minutes("ten minutes"))
 
     def test_failed_usage_holds_and_backs_off(self):
         api = FakeAPI(files(), BODIES, fail={"claude-gmail.json"})

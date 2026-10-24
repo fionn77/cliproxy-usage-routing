@@ -49,6 +49,8 @@ def options_summary(policy: dict) -> list[str]:
         f"anti-flapping         {on(flap['enabled'])}  (switch only on a {flap['margin_pct']}% score margin,"
         f" at most every {flap['min_interval_minutes']}m)",
         f"reset-overrides       {on(rules['reset_overrides']['enabled'])}  ({len(policy['overrides'])} entries)",
+        f"session-hold          {on(rules['session_hold']['enabled'])}  (keep a conversation on its account until"
+        f" idle {rules['session_hold']['minutes']}m; every provider)",
         f"account limits        {limits}  (disable below this % left in 5h or week)",
     ]
 
@@ -368,6 +370,8 @@ def cmd_run(args, policy, source):
                   f"{' switched' if d['switched'] else ''}")
         for item in report.get("limits", []):
             print(f"limit: {item['account']} {item['action']} ({item['reason']})")
+        if (report.get("session_hold") or {}).get("changed"):
+            print(f"conversation hold: {report['session_hold']['changed']}")
         if report["writes"]:
             print("writes: " + ", ".join(f"{alias(k)}={v}" for k, v in report["writes"].items()))
         for error in report["errors"]:

@@ -56,6 +56,11 @@ DEFAULTS = {
         "five_hour_headroom": {"enabled": True, "min_remaining_pct": 30, "reset_grace_minutes": 15},
         "anti_flapping": {"enabled": True, "min_interval_minutes": 60, "margin_pct": 25},
         "reset_overrides": {"enabled": False},
+        # Conversation hold: the proxy's session-affinity TTL in minutes. A
+        # conversation stays on its account while it sends a request at least
+        # this often; idle longer, it follows the current priorities. Off:
+        # the proxy's own setting is left alone. Proxy-wide (every provider).
+        "session_hold": {"enabled": False, "minutes": 60},
         # Early resets announced on X, read from free community trackers
         # (reset_watch.py). sources: per provider, catalog names or URLs, the
         # first is the main one; every one is checked each check_minutes
@@ -91,6 +96,7 @@ OPTIONS = {
     "anti-flapping": "anti_flapping",
     "reset-overrides": "reset_overrides",
     "reset-watch": "reset_watch",
+    "session-hold": "session_hold",
 }
 
 
@@ -118,6 +124,8 @@ DASHBOARD_FIELDS = {
     "anti_flapping_margin_pct": ("rules", "anti_flapping", "margin_pct"),
     "anti_flapping_min_interval_minutes": ("rules", "anti_flapping", "min_interval_minutes"),
     "reset_overrides": ("rules", "reset_overrides", "enabled"),
+    "session_hold": ("rules", "session_hold", "enabled"),
+    "session_hold_minutes": ("rules", "session_hold", "minutes"),
     "reset_watch": ("rules", "reset_watch", "enabled"),
     "reset_watch_spend_reserve": ("rules", "reset_watch", "spend_reserve"),
     "reset_sources_claude": ("rules", "reset_watch", "sources", "claude"),
@@ -129,6 +137,7 @@ DASHBOARD_FIELDS = {
 DASHBOARD_LIMITS = {"pct": (0, 100), "minutes": (0, 1440),
                     "five_hour_reset_grace_minutes": (0, 300),   # within one 5-hour window
                     "anti_flapping_margin_pct": (0, 200),        # a score may more than double
+                    "session_hold_minutes": (1, 10080),          # up to a week (long-lived caches)
                     "reset_watch_claude_minutes": (0, 60), "reset_watch_codex_minutes": (0, 60)}
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -314,6 +315,39 @@ def enforce_limits(api: Management, accounts: list, policy: dict, state: dict,
     return actions, errors
 
 
+GO_DURATION = re.compile(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)")
+GO_UNIT_MINUTES = {"ns": 1 / 6e10, "us": 1 / 6e7, "µs": 1 / 6e7, "ms": 1 / 6e4, "s": 1 / 60, "m": 1, "h": 60}
+
+
+def duration_minutes(text: str) -> float | None:
+    """Minutes in a Go duration such as "1h", "10m" or "1h30m"; "" is the proxy default (1h)."""
+    text = (text or "1h").strip()
+    parts = GO_DURATION.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text:
+        return None
+    return sum(float(n) * GO_UNIT_MINUTES[u] for n, u in parts)
+
+
+def sync_session_hold(api: Management, policy: dict, state: dict, dry_run: bool) -> tuple[str | None, str | None]:
+    """Keep the proxy's session-affinity TTL at the Conversation hold setting.
+    Records what the proxy uses in state; returns (change made, error)."""
+    if dry_run:
+        return None, None
+    hold = policy["rules"]["session_hold"]
+    try:
+        affinity, ttl = api.session_hold()
+        change = None
+        want = int(hold["minutes"])
+        if policy.get("enabled", True) and hold["enabled"] and duration_minutes(ttl) != want:
+            api.set_session_hold(f"{want}m")
+            change = f"{ttl or '1h (default)'} -> {want}m"
+            ttl = f"{want}m"
+        state["session_hold"] = {"affinity": affinity, "ttl": ttl or "1h"}
+        return change, None
+    except ManagementError as exc:
+        return None, f"conversation hold: {exc}"
+
+
 def _left(usage) -> tuple:
     """Rounded (5-hour, weekly) % left of a Usage or its cached dict."""
     get = usage.get if isinstance(usage, dict) else lambda key: getattr(usage, key)
@@ -409,6 +443,9 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
             providers_state[provider] = decision.state
         except ManagementError as exc:
             errors.append(f"{provider}: {exc}")
+    hold_change, hold_error = sync_session_hold(api, policy, state, dry_run)
+    if hold_error:
+        errors.append(hold_error)
     rows = table(accounts, decisions, notes, now, state.get("stopped"), state)
     report = {
         "at": now.isoformat(),
@@ -427,6 +464,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
         "errors": errors,
         "accounts": rows,
         "reset_watch": watch,
+        "session_hold": {**state.get("session_hold", {}), "changed": hold_change},
         # Changed readings, so a late stop can be traced in the journal afterwards.
         "usage_changes": [f"{a.alias or a.name} 5h {left[0]}% left, week {left[1]}% left ({a.usage.source})"
                           for a in accounts if a.usage and (left := _left(a.usage)) != seen.get(a.name)],

@@ -68,6 +68,15 @@ class Management:
     def patch_plugin_config(self, plugin_id: str, values: dict) -> None:
         self._request("PATCH", f"/config/plugins/configs/{plugin_id}", values, base=self.v8)
 
+    def session_hold(self) -> tuple[bool, str]:
+        """(session affinity on, its TTL as stored, "" for the proxy default)."""
+        on = self._request("GET", "/config/routing/session-affinity", base=self.v8, missing_ok=True)
+        ttl = self._request("GET", "/config/routing/session-affinity-ttl", base=self.v8, missing_ok=True)
+        return on is True, ttl if isinstance(ttl, str) else ""
+
+    def set_session_hold(self, ttl: str) -> None:
+        self._request("PUT", "/config/routing/session-affinity-ttl", ttl, base=self.v8)
+
     def set_priority(self, name: str, priority: int) -> None:
         self._request("PATCH", "/auth-files/fields", {"name": name, "priority": int(priority)})
 

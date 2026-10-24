@@ -56,7 +56,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.16.5"
+	version              = "1.17.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -91,6 +91,8 @@ var configFields = []configField{
 	{"anti_flapping_margin_pct", "integer", "Anti-flapping: switch only to an account scoring at least this % better (0-200)."},
 	{"anti_flapping_min_interval_minutes", "integer", "Anti-flapping: minimum minutes between switches (0-1440)."},
 	{"reset_overrides", "boolean", "Use announced early reset times entered with `cliproxy-usage override add`."},
+	{"session_hold", "boolean", "Conversation hold: set the proxy's session-affinity TTL from the minutes below. Off leaves the proxy's own setting alone. Applies to every provider."},
+	{"session_hold_minutes", "integer", "Conversation hold: a conversation stays on its account while it sends a request at least this often (1-10080 minutes); idle longer, it follows the current priorities. Changing it moves each open conversation to the current first account once."},
 	{"reset_watch", "boolean", "Reset watch: check free public trackers for early usage resets announced on X (no X account or API)."},
 	{"reset_watch_spend_reserve", "boolean", "Reset watch: while a reset is announced, pause the provider's account limits until it lands, so allowance the reset would wipe is used first."},
 	{"reset_watch_codex_minutes", "integer", "Reset watch: check the Codex sources every this many minutes (0-60; 0 skips Codex)."},

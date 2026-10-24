@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import controller
 from . import localtime
 from . import policy as policy_mod
 from . import reset_watch
@@ -122,9 +123,29 @@ def _watch_sources(watch: dict) -> list[dict]:
     return out
 
 
-def options(policy: dict) -> list[dict]:
+def _hold_note(hold: dict, proxy: dict | None) -> str:
+    """What the Conversation hold card says about the proxy's live setting."""
+    proxy = proxy or {}
+    if proxy and not proxy.get("affinity"):
+        return "Session affinity is off in the proxy, so conversations already switch freely."
+    now = f" Proxy now: {_ttl_text(proxy['ttl'])}." if proxy.get("ttl") else ""
+    if not hold["enabled"]:
+        return "Off: the proxy keeps its own setting." + now
+    return ("Every provider; each request restarts it. Keep it above the prompt cache (Claude: 5 min). "
+            "Saving re-sorts open conversations once." + now)
+
+
+def _ttl_text(ttl: str) -> str:
+    minutes = controller.duration_minutes(ttl)
+    if minutes is None:
+        return ttl
+    return f"{minutes / 60:g} h" if minutes >= 60 and minutes % 60 == 0 else f"{minutes:g} min"
+
+
+def options(policy: dict, proxy_hold: dict | None = None) -> list[dict]:
     rules = policy["rules"]
     head, flap, watch = rules["five_hour_headroom"], rules["anti_flapping"], rules["reset_watch"]
+    hold = rules["session_hold"]
     return [
         {"field": "controller", "label": "Controller", "on": policy["enabled"],
          "detail": "Polls usage at the selected interval; applies saved limits immediately."},
@@ -142,6 +163,11 @@ def options(policy: dict) -> list[dict]:
          "inputs": [_input("Switch only to an account scoring", "anti_flapping_margin_pct", flap["margin_pct"], 0, 200, "% better"),
                     _input("at most every", "anti_flapping_min_interval_minutes", flap["min_interval_minutes"], 0, 1440, "min")],
          "note": "Automatic order only."},
+        {"field": "session_hold", "label": "Conversation hold", "on": hold["enabled"],
+         "detail": f"Keep a conversation on its account until it is idle for {hold['minutes']} min.",
+         "inputs": [_input("Keep a conversation on its account until idle for", "session_hold_minutes",
+                           hold["minutes"], 1, 10080, "min")],
+         "note": _hold_note(hold, proxy_hold)},
         {"field": "reset_overrides", "label": "Reset overrides", "on": rules["reset_overrides"]["enabled"],
          "detail": f"{len(policy['overrides'])} announced reset time(s) entered."},
         {"field": "reset_watch", "label": "Reset watch", "on": watch["enabled"],
@@ -423,7 +449,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                                             for window in policy_mod.WINDOWS
                                             for field in policy_mod.limit_fields(alias, window)]),
         "settings_source": settings_source,
-        "options": options(policy),
+        "options": options(policy, report.get("session_hold")),
         "limit_fields": limit_fields(policy),
         "providers": providers,
         "errors": [scrub(e, names) for e in report.get("errors", [])],
