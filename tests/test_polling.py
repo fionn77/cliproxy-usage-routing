@@ -202,7 +202,7 @@ class LiveMode(unittest.TestCase):
         policies = [{"usage_refresh_seconds": 1, "limit": 11}, {"usage_refresh_seconds": 1, "limit": 10},
                     {"usage_refresh_seconds": 60, "limit": 10}]
         loads = iter([(p, "dashboard") for p in policies])
-        with mock.patch.object(cli, "load_policy", lambda command: next(loads)), \
+        with mock.patch.object(cli, "load_policy", lambda command, warned=None: next(loads)), \
                 mock.patch.object(cli.controller, "deferring_unit", return_value=None), \
                 mock.patch.object(cli.controller, "cycle", return_value=report), \
                 mock.patch.object(policy_mod, "dashboard_values", lambda p: {"limit": p["limit"]}), \

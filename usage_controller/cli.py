@@ -268,10 +268,10 @@ def cmd_live(args, policy, source):
     Settings are read every second and are part of the fingerprint, so a
     write from here never shows an older limit than the one just saved.
     """
-    last = None
+    last, warned = None, set()
     while True:
         try:
-            policy, source = load_policy("run")
+            policy, source = load_policy("run", warned)
             if policy["usage_refresh_seconds"] != 1 or controller.deferring_unit():
                 return
             report = controller.cycle(policy, dry_run=True, cached_only=True)
@@ -608,7 +608,7 @@ def build_parser():
     return parser
 
 
-def load_policy(command: str) -> tuple[dict, str]:
+def load_policy(command: str, warned: set | None = None) -> tuple[dict, str]:
     """Policy file overlaid with the dashboard switches (Plugins page → usage-routing)."""
     policy = policy_mod.load()
     if command not in NEEDS_KEY or command == "dashboard-init":
@@ -617,6 +617,10 @@ def load_policy(command: str) -> tuple[dict, str]:
     if values is None:
         return policy, "policy file"
     for field in policy_mod.apply_dashboard(policy, values):
+        if warned is not None:
+            if field in warned:
+                continue                 # live mode reloads every second; say it once
+            warned.add(field)
         print(f"warning: dashboard value for {field} is invalid; using the policy file", file=sys.stderr)
     return policy, "dashboard"
 
