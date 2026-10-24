@@ -169,8 +169,7 @@ def use_banked(api: Management, policy: dict, alias: str, nonce: str = "") -> di
     """Use one banked reset of an account (caller holds the run lock). Records
     the outcome for the page, clears the proxy's cooldown and asks for fresh
     usage when a reset was spent. Returns {spent, code, text}."""
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc)
+    now = controller.now_utc()
     name = policy_mod.resolve_account(policy, alias)
     auth_file = next((f for f in api.auth_files() if f["name"] == name), None)
     provider = auth_file and (auth_file.get("provider") or auth_file.get("type"))
@@ -265,23 +264,23 @@ def cmd_live(args, policy, source):
     Read-only: a dry-run cycle from the latest readings, so it neither calls
     providers nor writes priorities, state or history; the 15-second timer
     keeps doing that. It stops when the setting changes or an updater runs.
+
+    Settings are read every second and are part of the fingerprint, so a
+    write from here never shows an older limit than the one just saved.
     """
-    last, checked = None, 0.0
+    last = None
     while True:
         try:
-            if time.monotonic() - checked >= 15:
-                policy, source = load_policy("run")
-                checked = time.monotonic()
-                if policy["usage_refresh_seconds"] != 1 or controller.deferring_unit():
-                    return
+            policy, source = load_policy("run")
+            if policy["usage_refresh_seconds"] != 1 or controller.deferring_unit():
+                return
             report = controller.cycle(policy, dry_run=True, cached_only=True)
-            mark = _fingerprint(report)
+            mark = _fingerprint(report) + json.dumps(policy_mod.dashboard_values(policy), sort_keys=True)
             if mark != last:
                 status_page.write(status_page.build(report, policy, source))
                 last = mark
         except ManagementError:
             time.sleep(5)                # proxy restarting
-            checked = 0.0
         time.sleep(1)
 
 

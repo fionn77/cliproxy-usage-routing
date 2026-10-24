@@ -194,3 +194,19 @@ class LiveMode(unittest.TestCase):
         used = {**report, "accounts": [{**row, "five_used": 11.0}]}
         self.assertEqual(cli._fingerprint(report), cli._fingerprint(later))
         self.assertNotEqual(cli._fingerprint(report), cli._fingerprint(used))
+
+    def test_live_page_shows_a_saved_limit_at_once(self):
+        from unittest import mock
+        from usage_controller import cli, policy as policy_mod
+        report = {"at": "1", "accounts": [], "decisions": {}, "errors": []}
+        policies = [{"usage_refresh_seconds": 1, "limit": 11}, {"usage_refresh_seconds": 1, "limit": 10},
+                    {"usage_refresh_seconds": 60, "limit": 10}]
+        loads = iter([(p, "dashboard") for p in policies])
+        with mock.patch.object(cli, "load_policy", lambda command: next(loads)), \
+                mock.patch.object(cli.controller, "deferring_unit", return_value=None), \
+                mock.patch.object(cli.controller, "cycle", return_value=report), \
+                mock.patch.object(policy_mod, "dashboard_values", lambda p: {"limit": p["limit"]}), \
+                mock.patch.object(cli.status_page, "build", lambda r, p, s: p["limit"]), \
+                mock.patch.object(cli.status_page, "write") as write, mock.patch.object(cli.time, "sleep"):
+            cli.cmd_live(None, None, None)
+        self.assertEqual([c.args[0] for c in write.call_args_list], [11, 10])

@@ -146,7 +146,8 @@ class PageRequest(unittest.TestCase):
         api = FakeAPI(CLAUDE_ANSWERS((200, {"result": "reset"})))
         policy = sample_policy()
         policy["aliases"] = {"claude-gmail": "claude-gmail.json"}
-        with mock.patch.object(policy_mod, "load", return_value=policy):
+        with mock.patch.object(policy_mod, "load", return_value=policy), \
+                mock.patch.object(controller, "now_utc", return_value=NOW):
             cli.apply_banked_request(api)
         self.assertEqual(api.patches[0], {"banked_reset_request": ""})
         self.assertIn("usage_refresh_request", api.patches[1])
