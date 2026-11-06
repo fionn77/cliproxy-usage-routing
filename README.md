@@ -156,6 +156,12 @@ at least `waste_pct` (3) % of the week unused, and stays until under `keep_pct`
 reads "your order, but X first: about N% of its weekly allowance would expire
 unused Thu 18:00".
 
+The switch waits while an `ok` account with allowance left has a week ending
+before X's: that allowance would be lost first. The planner then compares
+"your order until that week resets, X after" with "X now" and switches at
+once only if that wastes less in total; otherwise the summary reads "your
+order; X first from Sat 05:00, when Y's week resets".
+
 The forecast comes from your own use, recorded by the controller (not Home
 Assistant) in `history.json`:
 

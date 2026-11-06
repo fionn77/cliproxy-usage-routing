@@ -60,6 +60,40 @@ class PreferredOrder(unittest.TestCase):
         self.assertEqual(decide("claude", accounts(), p, {}, NOW, flat(0.5)).preferred, "gmail")
         self.assertEqual(decide("claude", accounts(), p, {"preferred": "john"}, NOW, flat(0.5)).preferred, "john")
 
+    def test_waits_for_a_sooner_ending_week_before_switching(self):
+        # 2026-11-05 17:00: John's week had just reset (100% left, ends in a
+        # week); Gmail had 25% left ending in 36 h. Gmail first until its
+        # reset, then John, wastes nothing; John at once wasted Gmail's 25%.
+        fresh = [acct("gmail", 0, 5 * H, 75, 36 * H), acct("john", 0, 5 * H, 0, 168 * H)]
+        d = decide("claude", fresh, policy(), {"preferred": "john"}, NOW, flat(1.1))
+        self.assertEqual(d.preferred, "gmail")
+        self.assertIn("john first from", d.reason)
+
+    def test_switches_once_the_sooner_week_has_reset(self):
+        # Saturday after Gmail's reset: John's week now ends first.
+        after = [acct("gmail", 0, 5 * H, 0, 168 * H), acct("john", 0, 5 * H, 10, 132 * H)]
+        d = decide("claude", after, policy(), {"preferred": "gmail"}, NOW, flat(1.1))
+        self.assertEqual(d.preferred, "john")
+        self.assertIn("john first:", d.reason)
+
+    def test_waiting_works_for_any_number_of_accounts_and_names(self):
+        # Three accounts with other names. Once work's week refills it would
+        # take everything again, so home is at risk too: work, then home, then
+        # spare, each waiting for the sooner week.
+        p = policy()
+        p["aliases"] = {n: n for n in ("work", "home", "spare")}
+        p["first_choice"]["claude"] = "work,home,spare"
+        p["weekly_choice"]["claude"] = ""
+        trio = [Account(name=n, provider="claude", alias=n, usage=Usage(0, NOW + 5 * H, used, NOW + ends))
+                for n, used, ends in (("work", 85, 20 * H), ("home", 80, 40 * H), ("spare", 0, 168 * H))]
+        d = decide("claude", trio, p, {"preferred": "spare"}, NOW, flat(1.1))
+        self.assertEqual(d.preferred, "work")
+        self.assertIn("home first from", d.reason)
+        self.assertIn("work's week resets", d.reason)
+        later = [Account(name=n, provider="claude", alias=n, usage=Usage(0, NOW + 5 * H, used, NOW + ends))
+                 for n, used, ends in (("work", 0, 168 * H), ("home", 82, 20 * H), ("spare", 10, 148 * H))]
+        self.assertEqual(decide("claude", later, p, {"preferred": "work"}, NOW, flat(1.1)).preferred, "home")
+
     def test_never_picks_an_account_low_on_its_5_hour_window(self):
         low_john = [acct("gmail", 0, 5 * H, 77, 81 * H), acct("john", 90, 4 * H, 71, 45 * H)]
         self.assertEqual(decide("claude", low_john, policy(), {}, NOW, flat(0.5)).preferred, "gmail")

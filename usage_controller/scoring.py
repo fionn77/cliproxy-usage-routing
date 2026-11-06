@@ -34,7 +34,9 @@ provider) your order still picks the account, unless the planner
 following it would let another account's weekly allowance expire unused: that
 account then takes new conversations until the forecast says the rest will be
 used anyway (waste_pct to switch, keep_pct to stay). Accounts whose week ends
-soonest go first. Until min_history_hours of use are recorded it behaves like
+soonest go first: while another account's week ends before the rescued one's,
+the switch waits until that week has reset, unless switching at once would
+waste less in total (decided 2026-11-06). Until min_history_hours of use are recorded it behaves like
 the strict mode.
 
 Account limits are not a class: `over_limit` says whether an account is below
@@ -292,6 +294,19 @@ def _preferred(ranked: list, chosen, why: str, five: list, week: list, policy: d
     if not rescue:
         return chosen, why
     pick = min(rescue, key=lambda r: r.week_reset)
+    # Allowance that expires before the pick's should go first: defer the
+    # switch until those weeks have reset, unless switching now wastes less.
+    sooner = [r for r in ranked if r is not pick and r.klass == OK and r.week_rem > 0
+              and r.week_reset and r.week_reset < pick.week_reset]
+    if sooner:
+        last = max(sooner, key=lambda r: r.week_reset)
+        name = pick.account.name
+        later = planner.waste(order, forecast, headroom, now, (name, last.week_reset))
+        at_once = planner.waste(order, forecast, headroom, now, (name, now))
+        if sum(later.values()) <= sum(at_once.values()):
+            then = last.week_reset.astimezone(localtime.LOCAL)
+            return chosen, (f"{why}; {pick.account.alias or name} first from {then:%a %H:%M}, when "
+                            f"{last.account.alias or last.account.name}'s week resets")
     at = pick.week_reset.astimezone(localtime.LOCAL)
     return pick, (f"your order, but {pick.account.alias or pick.account.name} first: about "
                   f"{unused[pick.account.name]:.0f}% of its weekly allowance would expire unused {at:%a %H:%M}")

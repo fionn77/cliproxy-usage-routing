@@ -7,7 +7,9 @@ above the 5-hour headroom, then to any account with 5-hour allowance left. A
 after its reset; weekly windows refill at their reset. The result is the
 weekly % each account still has when its current week ends, i.e. what that
 order would let expire. Hours with no use (asleep) simply add nothing, so a
-5-hour window that resets overnight costs nothing.
+5-hour window that resets overnight costs nothing. `promote` moves one account
+to the front of the order from a given time: "your order until then, that
+account after".
 """
 from __future__ import annotations
 
@@ -19,11 +21,12 @@ WEEK = timedelta(days=7)
 FIVE_HOURS = timedelta(hours=5)
 
 
-def waste(order: list, forecast, headroom_pct: float, now: datetime) -> dict:
+def waste(order: list, forecast, headroom_pct: float, now: datetime, promote=None) -> dict:
     """{auth name: weekly % left unused at its current weekly reset}.
 
     order: objects with account.name, five_rem, week_rem, five_reset, week_reset
-    and cooling (bool), best first. Accounts without a known weekly reset are
+    and cooling (bool), best first. promote: optional (auth name, time) from
+    which that account goes first. Accounts without a known weekly reset are
     left out of the result."""
     accounts = []
     for r in order:
@@ -46,8 +49,11 @@ def waste(order: list, forecast, headroom_pct: float, now: datetime) -> dict:
             if a["t5"] and t >= a["t5"]:
                 a["F"], a["t5"] = 100.0, None
         need = forecast.demand(t)
+        turn = accounts
+        if promote and t >= promote[1]:
+            turn = sorted(accounts, key=lambda a: a["name"] != promote[0])   # stable
         for floor in (headroom_pct, 0.0):
-            for a in accounts:
+            for a in turn:
                 if need <= 0:
                     break
                 if t < a["from"] or a["F"] <= floor:
