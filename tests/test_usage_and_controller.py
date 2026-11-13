@@ -244,6 +244,22 @@ class Cycle(unittest.TestCase):
         controller.cycle(self.policy, dry_run=False, now=NOW + timedelta(minutes=2), api=api)
         self.assertEqual(api.calls, calls + 1)            # codex only: work was checked live 2 min ago
 
+    def test_long_failure_streak_keeps_backoff_bounded(self):
+        self.policy["fetch"]["backoff_max_minutes"] = 60
+        name = "claude-gmail.json"
+        for prior_failures, expected_minutes in ((0, 5), (1, 10), (2, 20), (3, 40), (50, 60), (100000, 60)):
+            with self.subTest(prior_failures=prior_failures):
+                api = FakeAPI(files(), BODIES, fail={name})
+                account = next(f for f in api.files if f["name"] == name)
+                fetch_state = {name: {"failures": prior_failures}}
+                result, error = controller.fetch_usage(
+                    api, "claude", account, self.policy, fetch_state, NOW, record=True)
+                self.assertIsNone(result)
+                self.assertIn("HTTP 429", error)
+                self.assertEqual(fetch_state[name]["failures"], prior_failures + 1)
+                self.assertEqual(datetime.fromisoformat(fetch_state[name]["next_after"]),
+                                 NOW + timedelta(minutes=expected_minutes))
+
     def test_claude_live_calls_are_spaced_and_the_last_reading_bridges_a_429(self):
         api = FakeAPI(files(), BODIES)
         controller.cycle(self.policy, dry_run=False, now=NOW, api=api)

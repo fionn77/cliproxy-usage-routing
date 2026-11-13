@@ -141,7 +141,13 @@ def fetch_usage(api: Management, provider: str, auth_file: dict, policy: dict,
             error = str(exc)
             if record:
                 failures = int(entry.get("failures", 0)) + 1
-                wait = min(FIRST_BACKOFF * 2 ** (failures - 1), timedelta(minutes=cfg["backoff_max_minutes"]))
+                max_wait = timedelta(minutes=cfg["backoff_max_minutes"])
+                wait = min(FIRST_BACKOFF, max_wait)
+                # Stop doubling at the cap before a long failure streak can overflow.
+                for _ in range(failures - 1):
+                    if wait >= max_wait:
+                        break
+                    wait = min(wait * 2, max_wait)
                 fetch_state[name] = {**({"live_at": live_at} if live_at else {}), "failures": failures,
                                      "next_after": (now + wait).isoformat(), "last_error": error}
     passive = usage_mod.parse_passive(provider, auth_file, now, cfg["passive_max_age_minutes"])

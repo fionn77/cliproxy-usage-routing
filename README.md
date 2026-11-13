@@ -392,6 +392,8 @@ On each cycle, deterministic scoring per provider, with no model calls:
 1. Read each enabled (or limit-stopped) account's usage: live when a poll is
    due (Claude `/api/oauth/usage`, Codex `wham/usage`), else the proxy's
    recorded rate-limit headers or the last reading. Failed polls back off.
+   Retry delays stop growing at `fetch.backoff_max_minutes`, even after a
+   long failure streak; an unavailable account must not stop the controller.
 2. Apply account limits (above). A stopped account leaves the ranking. If any
    remaining enabled account has no usage data, **hold**: change no
    priorities.
