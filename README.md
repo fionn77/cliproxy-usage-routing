@@ -97,8 +97,33 @@ CLIProxyAPI v8 has a plugin `scheduler.pick` hook. It was rejected because:
 So the controller only uses the Management API: `GET /auth-files`,
 `POST /api-call` (provider usage endpoints through the stored credential, as
 the dashboard's Quota page does), `PATCH /auth-files/fields` (`priority`) and,
-for account limits only, `PATCH /auth-files/status` (`disabled`). The plugin
+for account limits and confirmed access loss, `PATCH /auth-files/status` (`disabled`). The plugin
 only adds a page and a settings form.
+
+## Accounts whose access has ended
+
+While the controller is on, it disables an account when the proxy reports an
+unavailable/error credential with an explicit invalid refresh grant, or an
+existing usage check returns HTTP 401/403 with an explicit revoked refresh
+credential, deactivated account, expired subscription or denied OAuth organization
+access. Detection reuses native `auth-files` metadata and existing usage polls;
+it adds no model requests or new timer. A cancellation is detected when the
+provider reports loss of access, not in advance from billing state.
+
+Only that credential is disabled through `PATCH /auth-files/status`. Other
+accounts keep routing normally. Generic 401/403, access-token expiry, missing
+usage, 429/quota limits, network failures and server errors do not trigger a
+permanent disable. The normal quota-limit recovery remains separate.
+
+`auth_disabled` in `state.json` records a fixed reason and time. The existing
+account note shows the recovery instruction; CLI reports/journal use an
+`Access`/`access` action, never raw provider error text. These holds never
+resume on a quota reset or when the controller is switched off. Existing
+manual-disabled credentials remain untouched. After restoring the subscription
+or signing in again through the proxy's normal OAuth flow, explicitly enable
+the account in the proxy. A refresh/replacement invalidates cached usage-failure
+evidence, and an explicit re-enable clears its old hold/backoff. Direct T3
+logins are independent of the pool and are outside this controller's scope.
 
 ## Account limits: independent floors per window
 
@@ -117,7 +142,7 @@ re-enables at the recorded reset time.
   limit off instead.
 - Switching a window's limit off releases its hold, provided no other enabled
   window is below its own limit. Switching the `controller` master switch off
-  releases every account the controller holds.
+  releases every quota-limit hold (access-loss holds stay disabled).
 - A limit stops an account on any reading that shows it below the floor, even
   an old one: usage only grows within a window, so an old reading is a lower
   bound until that window resets. Releasing it, or deciding that it is still

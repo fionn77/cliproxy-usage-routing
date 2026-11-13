@@ -2,8 +2,8 @@
 
 State (~/.local/state/cliproxy-usage/state.json) keeps the preferred account
 per provider for anti-flapping, the accounts the controller disabled for their
-limit (`stopped`), per-account fetch backoff, and the last decision table for
-`status --cached`. It never holds tokens or keys.
+limit (`stopped`), access-loss holds (`auth_disabled`), fetch backoff, and the
+last decision table for `status --cached`. It never holds tokens or keys.
 
 Only accounts listed in `stopped` are ever re-enabled: an account someone
 disabled by hand stays disabled.
@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import asdict
 from pathlib import Path
 
+from . import health
 from . import history as history_mod
 from . import localtime
 from . import policy as policy_mod
@@ -125,12 +126,14 @@ def fetch_usage(api: Management, provider: str, auth_file: dict, policy: dict,
         pass  # checked live recently enough; not an error
     else:
         call = usage_mod.usage_request(provider, auth_file)
+        auth_failure = None
         try:
             if call is None:
                 raise ValueError("no usage endpoint for this provider")
             status, body = api.api_call(call)
             if status == 429:
                 raise ValueError("the provider rate-limited the usage check (HTTP 429)")
+            auth_failure = health.usage_failure(provider, status, body)
             if status != 200:
                 raise ValueError(f"usage endpoint HTTP {status}")
             result = usage_mod.parse_live(provider, body, now)
@@ -149,7 +152,10 @@ def fetch_usage(api: Management, provider: str, auth_file: dict, policy: dict,
                         break
                     wait = min(wait * 2, max_wait)
                 fetch_state[name] = {**({"live_at": live_at} if live_at else {}), "failures": failures,
-                                     "next_after": (now + wait).isoformat(), "last_error": error}
+                                     "next_after": (now + wait).isoformat(), "last_error": error,
+                                     **({"auth_failure": auth_failure,
+                                         "credential_stamp": health.credential_stamp(auth_file)}
+                                        if auth_failure else {})}
     passive = usage_mod.parse_passive(provider, auth_file, now, cfg["passive_max_age_minutes"])
     cached = cached_usage(state or {}, name, now, cfg.get("cache_max_age_minutes", cfg["passive_max_age_minutes"]))
     usage = max((u for u in (passive, cached) if u), key=lambda u: u.observed_at, default=None)
@@ -204,9 +210,16 @@ def collect(api: Management, policy: dict, state: dict, now: datetime, record: b
         held = disabled and name in stopped
         if not disabled and record:
             stopped.pop(name, None)      # re-enabled by hand: no longer ours
+        auth_holds = state.setdefault("auth_disabled", {})
+        if not disabled and name in auth_holds:
+            # Explicit re-enable after renewal: discard the old usage failure/backoff.
+            fetch_state.pop(name, None)
+            if record:
+                auth_holds.pop(name, None)
+        auth_failure = health.detect(auth_file, fetch_state.get(name, {}))
         usage = None
         # Usage is still readable for a disabled credential; held accounts need it to resume.
-        if not disabled or held:
+        if (not disabled or held) and not auth_failure:
             if observations is not None:
                 usage, error = observations.get(name, (None, "usage pending next poll"))
             elif cached_only:
@@ -229,9 +242,14 @@ def collect(api: Management, policy: dict, state: dict, now: datetime, record: b
                     note_banked(api, provider, auth_file, usage.banked, state, now)
             if error:
                 notes[name] = error
+        auth_failure = health.detect(auth_file, fetch_state.get(name, {}))
+        held_reason = (auth_holds.get(name) or {}).get("reason")
+        if auth_failure or (disabled and held_reason in health.REASONS):
+            prefix = "access disabled: " if disabled else "access unavailable: "
+            notes[name] = prefix + health.REASONS[auth_failure or held_reason]
         accounts.append(Account(name=name, provider=provider, alias=policy_mod.alias_of(policy, name),
                                 disabled=disabled, held=held, cooling=_cooling(auth_file),
-                                priority=_priority(auth_file), usage=usage))
+                                priority=_priority(auth_file), usage=usage, auth_failure=auth_failure))
     return accounts, notes
 
 
@@ -283,6 +301,8 @@ def enforce_limits(api: Management, accounts: list, policy: dict, state: dict,
     stopped = state.setdefault("stopped", {})
     actions, errors = [], []
     for account in accounts:
+        if account.auth_failure and policy.get("enabled", True):
+            continue  # access-loss holds must never resume at a quota reset
         if account.disabled and not account.held:
             continue                     # disabled by hand
         limit = policy_mod.limit_for(policy, account.alias) if policy.get("enabled", True) else None
@@ -423,7 +443,13 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
                 landed_at[provider] = now.isoformat()
         watch = reset_watch.summarize(policy, reset_watch.load_state(), landed_at, now)
     paused = {p: "limit paused: a reset is announced" for p, w in watch.items() if w["pause_limits"]}
+    auth_actions, auth_errors = health.enforce(api, accounts, policy, state, now, dry_run)
     limit_actions, errors = enforce_limits(api, accounts, policy, state, now, dry_run, paused)
+    errors.extend(auth_errors)
+    for account in accounts:
+        if account.auth_failure:
+            prefix = "access disabled: " if account.disabled else "access unavailable: "
+            notes[account.name] = prefix + health.REASONS[account.auth_failure]
     history = history_mod.load()
     if not dry_run:
         history_mod.record(history, accounts, now)
@@ -462,6 +488,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
                           "switched": d.switched} for p, d in decisions.items()},
         "writes": writes,
         "limits": limit_actions,
+        "auth_actions": auth_actions,
         "pending_limits": [a.alias for a in accounts
                            if policy.get("enabled", True) and a.alias
                            and (not a.disabled or a.held)

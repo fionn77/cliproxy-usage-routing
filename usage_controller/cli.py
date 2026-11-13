@@ -83,6 +83,8 @@ def print_report(report: dict, policy: dict, source: str = "dashboard") -> None:
                 print(f"      note: {row['note']}")
     for item in report.get("limits", []):
         print(f"\nLimit: {item['account']} {item['action']} ({item['reason']})")
+    for item in report.get("auth_actions", []):
+        print(f"\nAccess: {item['account']} {item['action']} ({item['reason']})")
     if report.get("writes"):
         print("\nPriority writes: " + ", ".join(f"{k}={v}" for k, v in report["writes"].items()))
     for error in report.get("errors", []):
@@ -370,6 +372,8 @@ def cmd_run(args, policy, source):
                   f"{' switched' if d['switched'] else ''}")
         for item in report.get("limits", []):
             print(f"limit: {item['account']} {item['action']} ({item['reason']})")
+        for item in report.get("auth_actions", []):
+            print(f"access: {item['account']} {item['action']} ({item['reason']})")
         if (report.get("session_hold") or {}).get("changed"):
             print(f"conversation hold: {report['session_hold']['changed']}")
         if report["writes"]:

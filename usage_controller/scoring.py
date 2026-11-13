@@ -80,6 +80,7 @@ class Account:
     cooling: bool = False
     priority: int = 0
     usage: Optional[Usage] = None
+    auth_failure: Optional[str] = None   # fixed access-loss reason; never raw provider text
 
 
 @dataclass

@@ -49,7 +49,7 @@ confirmed on a fresh install.
 - Policy: `~/.config/cliproxy-usage/policy.json` (`CLIPROXY_USAGE_POLICY`):
   aliases (auth file names, which contain e-mail addresses), limits, order.
 - State: `~/.local/state/cliproxy-usage/` (`CLIPROXY_USAGE_STATE`):
-  `state.json`, `home-assistant.json`, `reset-watch.json` (reset watch: public posts, source health), locks.
+  `state.json` (including `auth_disabled`: per-account access-loss reason/time), `home-assistant.json`, `reset-watch.json` (reset watch: public posts, source health), locks.
 - Status page data: `CLIPROXY_DIR/usage-status/status.json`
   (`CLIPROXY_USAGE_STATUS`), readable by anyone who can reach the proxy port.
 
@@ -125,6 +125,12 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   by `install.sh`.
 
 ## Change log (portability-relevant)
+
+- 2026-11-13: Automatic access-loss disabling uses existing native auth metadata
+  and usage checks, with the controller master switch. No new dependency,
+  endpoint, timer or plugin binary. State adds `auth_disabled` and sanitized
+  usage-failure evidence; reports add `auth_actions`. Quota holds still recover
+  automatically; access-loss holds require restored access and explicit enabling.
 
 - 2026-10-17: Extracted from a private setup repository. Setup values became
   settings (`CLIPROXY_DIR`, `CLIPROXY_DEFER_UNITS`, `CLIPROXY_TIMEZONE`,
