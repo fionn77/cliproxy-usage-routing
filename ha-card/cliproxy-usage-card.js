@@ -101,7 +101,7 @@ function account(a, now, alone = false) {
   const status = a.state;
   const foot = status === "paused" ? `<span>Paused at limit</span><span class="why">${esc(String(a.reason || "").replace(/^limit: /, ""))}</span>${a.back_at ? `<span class="why">back ${esc(clock(a.back_at, now))}</span>` : ""}`
     : status === "used_up" ? `<span>Used up</span>${a.back_at ? `<span class="why">back ${esc(clock(a.back_at, now))}</span>` : ""}`
-    : status === "off" ? "<span>Disabled</span>"
+    : status === "off" ? `<span>${a.access === "signed_out" ? "Signed out" : a.access === "access_ended" ? "No access" : "Disabled"}</span>`
     : status === "cooling" ? `<span>Cooling down</span><span class="why">${esc(a.reason)}</span>` : "";
   const routing = a.routing === true;
   return `<section class="acct${routing ? " pref" : ""}${status === "off" || status === "paused" ? " disabled" : ""}">

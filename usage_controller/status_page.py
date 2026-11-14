@@ -394,6 +394,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                 "score": "-" if row["score"] is None else f"{row['score']:.2f}",
                 "reasons": [scrub(r, names) for r in row["reasons"]],
                 "note": scrub(row["note"] or "", names),
+                "access": row.get("access") or "",
                 "banked": banked_view(row.get("banked"), now),
             })
         # Cards follow your order (5-hour list, then weekly) when one is saved,

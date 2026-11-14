@@ -510,7 +510,12 @@ is a minimal stdlib MQTT 3.1.1 client.
   - Per account: `sensor.cliproxy_<account>_5h_left`, `_week_left`, `_left`
     (the lower of the two), `_5h_reset`, `_week_reset` and `_status`
     (available, cooling, paused, used_up or off; attributes carry back time,
-    rank, limit, reason, pace and the card's fields).
+    rank, limit, reason, pace and the card's fields), plus `_access` (ok,
+    signed_out or access_ended), so an account signed out or without a
+    subscription reads differently from one switched off by hand. This also
+    covers a credential CLIProxyAPI disabled itself (`disabled (invalid grant)`).
+  - Accounts follow the proxy: a new login gets its entities on the next status
+    write, and a removed one has them deleted (empty retained discovery).
   - Per provider: `sensor.cliproxy_<provider>_summary`
     (e.g. `gmail 100% · work 59%`), `_available_accounts`, `_routing_to`,
     `_next_account_back` and `_usage_checked`.

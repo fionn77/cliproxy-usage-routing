@@ -42,6 +42,11 @@ IMAGE_REFRESH = 1800     # re-render unchanged cards so "as of" stays roughly cu
 EXPIRE = 3600            # sensors go unavailable after an hour without data
 FAIL_AFTER = 1800        # exit non-zero once publishing has failed this long
 STATUSES = ["available", "cooling", "paused", "used_up", "off"]
+# Login/subscription state, separate from status so an account that is off
+# because it was signed out reads differently from one switched off by hand.
+ACCESS = {"refresh-revoked": "signed_out", "access-ended": "access_ended"}
+ACCESS_STATES = ["ok", "signed_out", "access_ended"]
+ACCESS_TEXT = {"signed_out": "signed out", "access_ended": "no access"}
 # Reset watch fields (status_page.watch_view): what notifications compare and
 # what the card's reset line shows. Volatile text ("checked 2 min ago") stays out.
 RESET_KEYS = ("pending_key", "pending_text", "expected_by", "pause_limits", "reset_key", "reset_text",
@@ -146,7 +151,7 @@ def model(status: dict) -> dict:
         for a in p["accounts"]:
             state = account_status(a)
             accounts[a["account"]] = {
-                "status": state, "five_left": a.get("five_pct"), "week_left": a.get("week_pct"),
+                "status": state, "access": ACCESS.get(a.get("access") or "", "ok"), "five_left": a.get("five_pct"), "week_left": a.get("week_pct"),
                 "left": lowest(a), "five_reset": minute(a.get("five_reset_iso")),
                 "week_reset": minute(a.get("week_reset_iso")), "back_at": minute(back_at(a, state)),
                 "routing": bool(a.get("preferred")) and state in USABLE
@@ -206,7 +211,9 @@ def summary(accounts: dict) -> str:
     parts = []
     for name, a in accounts.items():
         short = name.split("-", 1)[-1]
-        if a["status"] in BLOCKED:
+        if a.get("access", "ok") != "ok":
+            parts.append(f"{short} {ACCESS_TEXT[a['access']]}")
+        elif a["status"] in BLOCKED:
             parts.append(f"{short} {'paused' if a['status'] == 'paused' else 'used up'}")
         elif a["status"] == "off":
             parts.append(f"{short} off")
@@ -262,6 +269,8 @@ def discovery(providers: dict) -> dict:
                   "json_attributes_topic": topic,
                   # Every field, so the dashboard card needs only this entity per account.
                   "json_attributes_template": "{{ value_json | tojson }}"}),
+                ("access", "Access", "{{ value_json.access }}",
+                 {"device_class": "enum", "options": ACCESS_STATES, "icon": "mdi:account-key"}),
             ):
                 out[f"{DISCOVERY}/sensor/{aid}/{key}/config"] = _sensor(device, f"{aid}_{key}", name, topic, template, **extra)
     return out

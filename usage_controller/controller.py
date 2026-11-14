@@ -411,6 +411,10 @@ def table(accounts, decisions, notes, now, stopped=None, state=None) -> list:
             "source": usage.source if usage else None,
             "reasons": ranked.reasons if ranked else ([held["reason"]] if held and held.get("reason") else []),
             "note": notes.get(account.name),
+            # Fixed access-loss code (health.REASONS) or None; never provider text.
+            "access": account.auth_failure or (
+                ((state or {}).get("auth_disabled", {}).get(account.name) or {}).get("reason")
+                if account.disabled else None),
             "banked": banked_of(state or {}, account.name, now),
         })
     return rows

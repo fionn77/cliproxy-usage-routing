@@ -30,6 +30,21 @@ class AccountHealth(unittest.TestCase):
         self.run_cycle(api, cached_only=True)
         self.assertNotIn(("claude-gmail.json", "off"), api.writes)
 
+    def test_login_disabled_by_the_proxy_itself_is_reported_as_signed_out(self):
+        # 2026-11-13: CLIProxyAPI disabled claude-gmail itself ("disabled (invalid grant)"),
+        # so Home Assistant only showed "off", like an account switched off by hand.
+        data = files()
+        data[0].update(status="disabled", disabled=True, unavailable=True, status_message="disabled (invalid grant)")
+        api = FakeAPI(data, BODIES)
+        report = self.run_cycle(api)
+        row = next(r for r in report["accounts"] if r["name"] == "claude-gmail.json")
+        self.assertEqual((row["enabled"], row["access"]), (False, "refresh-revoked"))
+        self.assertEqual(api.writes, [w for w in api.writes if w[0] != "claude-gmail.json"])
+        data = files()
+        data[0].update(status="disabled", disabled=True)
+        row = next(r for r in self.run_cycle(FakeAPI(data, BODIES))["accounts"] if r["name"] == "claude-gmail.json")
+        self.assertIsNone(row["access"])  # switched off by hand
+
     def test_temporary_failures_never_permanently_disable(self):
         for message in ["HTTP 429 invalid grant", "access token expired", "unauthorized", "HTTP 503", "network timeout"]:
             if message == "HTTP 429 invalid grant":

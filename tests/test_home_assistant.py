@@ -118,6 +118,16 @@ class Model(unittest.TestCase):
         self.assertEqual((p["available"], p["routing"], p["next_back_account"]), (1, "codex-pro", "codex-team"))
         self.assertEqual(p["summary"], "plus used up · team paused · old off · pro 30%")
 
+    def test_signed_out_and_ended_accounts_read_differently_from_switched_off(self):
+        s = status(("claude", [acct("claude-gmail", None, None, enabled=False, access="refresh-revoked"),
+                               acct("claude-team", None, None, enabled=False, access="access-ended"),
+                               acct("claude-old", enabled=False), acct("claude-work", 55.0, 30.0)]))
+        p = ha.model(s)["claude"]
+        self.assertEqual([(a["status"], a["access"]) for a in p["accounts"].values()],
+                         [("off", "signed_out"), ("off", "access_ended"), ("off", "ok"), ("available", "ok")])
+        self.assertEqual(p["summary"], "gmail signed out · team no access · old off · work 30%")
+        self.assertEqual(ha.states(ha.model(s))["cliproxy/usage/account/claude_gmail"]["access"], "signed_out")
+
     def test_routing_falls_back_to_the_first_tier_and_resets_round_to_minutes(self):
         s = status(("claude", [acct("claude-gmail", None, None, rank="2"),
                                acct("claude-work", rank="1", five_reset_iso="2026-10-17T11:19:59.6+00:00")]))
@@ -140,7 +150,9 @@ class Model(unittest.TestCase):
         self.assertEqual(c["state_topic"], "cliproxy/usage/account/claude_work")
         self.assertEqual(c["expire_after"], ha.EXPIRE)
         self.assertEqual(configs["homeassistant/sensor/cliproxy_codex/summary/config"]["device"]["name"], "CLIProxy Codex")
-        self.assertEqual(len(configs), 2 * 6 + 3 * 6)
+        self.assertEqual(len(configs), 2 * 6 + 3 * 7)
+        access = configs["homeassistant/sensor/cliproxy_claude_work/access/config"]
+        self.assertEqual((access["name"], access["options"]), ("Access", ["ok", "signed_out", "access_ended"]))
         self.assertEqual(ha.image_discovery()["homeassistant/image/cliproxy_usage/cards/config"]["content_type"], "image/png")
 
 
@@ -252,8 +264,8 @@ class Publishing(unittest.TestCase):
         client = FakeClient()
         state = ha.run(base(), {}, NOW, client, ("u", "p"))
         topics = [t for t, *_ in client.published]
-        self.assertEqual(len(topics), 31 + 5 + 1)
-        self.assertTrue(all(t.startswith("homeassistant/") for t in topics[:29]))  # discovery first
+        self.assertEqual(len(topics), 34 + 5 + 1)
+        self.assertTrue(all(t.startswith("homeassistant/") for t in topics[:32]))  # discovery first
         self.assertNotIn(ha.EVENT_TOPIC, topics)
         image = next(p for t, p, *_ in client.published if t == ha.IMAGE_TOPIC)
         self.assertTrue(image.startswith(b"\x89PNG"))

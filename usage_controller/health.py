@@ -50,7 +50,10 @@ def credential_stamp(auth_file: dict) -> list:
 def detect(auth_file: dict, fetch: dict) -> str | None:
     if (auth_file.get("provider") or auth_file.get("type")) not in ("claude", "codex"):
         return None
-    if auth_file.get("status") == "error" and auth_file.get("unavailable"):
+    # CLIProxyAPI marks a lost login either as an unavailable error or, once it has
+    # given up on the credential itself, as disabled ("disabled (invalid grant)").
+    status = auth_file.get("status")
+    if (status == "error" and auth_file.get("unavailable")) or status == "disabled":
         found = reason(auth_file.get("status_message"))
         if found:
             return found

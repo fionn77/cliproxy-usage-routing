@@ -112,6 +112,8 @@ def render(providers: dict, now: datetime) -> bytes:
             state = {"paused": f"Paused · back {clock(a['back_at'], now)}",
                      "used_up": f"Used up · back {clock(a['back_at'], now)}",
                      "off": "Disabled", "cooling": "Cooling down"}.get(a["status"], "")
+            if a.get("access", "ok") != "ok":
+                state = {"signed_out": "Signed out", "access_ended": "No access"}.get(a["access"], state)
             d.text((width - inner, y + 2 * S), state, font=font(10), fill=CRITICAL if a["status"] in ("paused", "used_up") else MUTED, anchor="ra")
             y += 22 * S
             y += meter(img, d, inner, y, w, "5-hour", a["five_left"], a["five_reset"], a.get("five_even"), a.get("five_limit"), fill, now)
