@@ -167,10 +167,10 @@ re-enables at the recorded reset time.
   Plugins page after the next run and a proxy restart (the plugin declares its
   fields at load time from `limit_fields` in the status file).
 
-### What clients see when every account is stopped
+### What clients see when every account is stopped or used up
 
-With every usable account of a provider stopped by its limit, the proxy alone
-would answer "no auth available" (HTTP 503). Clients treat that as a server
+With no account of a provider able to serve because of usage limits, the
+proxy alone would answer "no auth available" (HTTP 503). Clients treat that as a server
 fault: Claude Code retried 9 times and then printed nothing, Codex reconnected
 for 28 seconds and then showed the raw error. Instead, the plugin's request
 interceptor answers like the provider does when its usage is gone, one HTTP
@@ -186,9 +186,16 @@ interceptor answers like the provider does when its usage is gone, one HTTP
   7:10 PM."
 
 The controller decides: `providers[].limit_block` in the status file is set
-only when at least one account is stopped by its limit and none is on and
-unstopped, and lasts until the first stopped account is due back (accounts
-off by hand or after access loss keep the proxy's own answer). The plugin maps
+only when at least one account is held back by a limit and none is usable,
+and lasts until the first held account is due back. Held back means stopped
+by its account limit (back at its stop's `until`), or really used up: a window
+at 100% used whose reset is still ahead *and* the proxy cooling the account
+down (back at that window's reset; the later one if both are used up). The
+cooldown condition keeps the reply to the case where the proxy would answer
+503 itself: until the proxy has seen the provider's own 429, requests still go
+upstream and that 429 passes through. `reason` (`account_limit`, `used_up`,
+`mixed`) picks the message's ending. Accounts off by hand or after access loss
+keep the proxy's own answer. The plugin maps
 the requested model to a provider (`claude*` → claude; `gpt*`, `*codex*`,
 `o<digit>*` → codex), never sees the request body
 (`request_interceptor_omit_body_*`), ignores a status file older than 10
@@ -392,7 +399,7 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
 `plugin/usage-routing` declares no scheduler or executor. It provides:
 
 - **The limit reply** (request interceptor, body omitted): see
-  [What clients see when every account is stopped](#what-clients-see-when-every-account-is-stopped).
+  [What clients see when every account is stopped or used up](#what-clients-see-when-every-account-is-stopped-or-used-up).
 - **Settings on the Plugins page.** Its `ConfigFields` render as a form under
   Plugins → usage-routing and are stored in `plugins.configs.usage-routing` in
   the proxy config. The controller reads that subtree each run through

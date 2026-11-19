@@ -678,10 +678,11 @@ form.rename .why{flex-basis:100%;font-size:12px;color:var(--critical)}
 .settings-hint{font-weight:400;color:var(--muted);margin-left:8px;font-size:12px}
 .meter .when{font-size:12px;color:var(--muted)}
 .banked{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:12px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:12.5px;color:var(--ink2)}
-.banked .bcount{font-weight:600;color:var(--ink)}
+.banked .bcount{flex:1 1 0;min-width:0;font-weight:600;color:var(--ink)}
+.banked .bexp{white-space:nowrap;font-weight:400;color:var(--ink2)}
 .banked .bwhy{color:var(--muted);flex-basis:100%}
 .banked .bresult{flex-basis:100%;color:var(--muted)}.banked .bresult.spent{color:var(--good)}
-.banked-use{font:inherit;font-size:12px;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:2px 12px;cursor:pointer}
+.banked-use{margin-left:auto;font:inherit;font-size:12px;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:2px 12px;cursor:pointer}
 .banked-use:hover:not(:disabled){border-color:var(--accent)}.banked-use:disabled{cursor:default;opacity:.5}
 .banked-use:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .access{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px;padding:9px 11px;border:1px solid var(--line);border-left:3px solid var(--serious);border-radius:8px;font-size:12.5px;color:var(--ink2)}
@@ -803,7 +804,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{template "meter" (dict "Label" "5-hour window" "W" (width .FivePct) "L" (width .LimitPct) "At" .FiveAt "ISO" .FiveISO "In" .FiveIn "Limit" .FiveLimit "Account" .Account "Pace" .FivePace)}}
 {{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "ISO" .WeekISO "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
 
-{{$acct := .Account}}{{with .Banked}}<div class="banked" data-key="banked" data-banked-nonce="{{.Nonce}}">{{if .Available}}<span class="bcount">{{.Available}} banked reset{{if gt .Available 1}}s{{end}}{{if .Expires}} · expires {{template "time" (dict "ISO" .Expires "F" "moment" "Text" .ExpiresText)}}{{end}}</span><button type="button" class="banked-use" data-account="{{$acct}}" data-usable="{{.Usable}}"{{if not .Usable}} title="{{.Why}}"{{end}} disabled>Use</button>{{if and (not .Usable) .Why}}<span class="bwhy">{{.Why}}</span>{{end}}{{end}}{{if .Result}}<span class="bresult{{if .Spent}} spent{{end}}">{{.Result}}</span>{{end}}</div>{{end}}
+{{$acct := .Account}}{{with .Banked}}<div class="banked" data-key="banked" data-banked-nonce="{{.Nonce}}">{{if .Available}}<span class="bcount">{{.Available}} banked reset{{if gt .Available 1}}s{{end}}{{if .Expires}} <span class="bexp">expires {{template "time" (dict "ISO" .Expires "F" "moment" "Text" .ExpiresText)}}</span>{{end}}</span><button type="button" class="banked-use" data-account="{{$acct}}" data-usable="{{.Usable}}"{{if not .Usable}} title="{{.Why}}"{{end}} disabled>Use</button>{{if and (not .Usable) .Why}}<span class="bwhy">{{.Why}}</span>{{end}}{{end}}{{if .Result}}<span class="bresult{{if .Spent}} spent{{end}}">{{.Result}}</span>{{end}}</div>{{end}}
 {{if and (not .Enabled) (not .Stopped)}}{{template "access" .}}{{else if or .Stopped .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
 </section>{{end}}</div></div>{{end}}
 <details id="routing-settings" class="routing-settings"><summary>Routing settings <span class="settings-hint">Account selection and switching rules</span></summary>

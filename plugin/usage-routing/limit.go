@@ -1,7 +1,7 @@
 package main
 
-// Limit replies: while account limits have stopped every usable account of a
-// provider, the proxy itself would answer "no auth available" (HTTP 503),
+// Limit replies: while no account of a provider can serve because of usage
+// limits (stopped by its account limit, or really used up), the proxy itself would answer "no auth available" (HTTP 503),
 // which Claude Code and Codex treat as a server fault: they retry for up to
 // half a minute and then show a raw error. The plugin's request interceptor
 // answers such requests the way the provider does when its usage is gone
@@ -40,6 +40,7 @@ type limitBlock struct {
 	UntilUnix     int64   `json:"until_unix"`
 	UntilText     string  `json:"until_text"`
 	Window        string  `json:"window"` // five_hour | weekly
+	Reason        string  `json:"reason"` // account_limit | used_up | mixed
 	FiveUsed      float64 `json:"five_used"`
 	FiveResetUnix int64   `json:"five_reset_unix"`
 	WeekUsed      float64 `json:"week_used"`
@@ -229,8 +230,15 @@ func limitReply(provider, sourceFormat string, b *limitBlock, now time.Time) int
 	if seconds < 1 {
 		seconds = 1
 	}
-	message := fmt.Sprintf("You've hit your usage limit. It resets at %s (in %s): every %s account is at the limit set on the Usage routing page.",
-		b.UntilText, countdown(wait), providerTitle[provider])
+	why := map[string]string{
+		"used_up": "has used up its allowance",
+		"mixed":   "has used up its allowance or is at the limit set on the Usage routing page",
+	}[b.Reason]
+	if why == "" {
+		why = "is at the limit set on the Usage routing page"
+	}
+	message := fmt.Sprintf("You've hit your usage limit. It resets at %s (in %s): every %s account %s.",
+		b.UntilText, countdown(wait), providerTitle[provider], why)
 	h := map[string][]string{
 		"Content-Type": {"application/json"},
 		"Retry-After":  {strconv.FormatInt(seconds, 10)},

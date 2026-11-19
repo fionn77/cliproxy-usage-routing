@@ -126,6 +126,11 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
 
 ## Change log (portability-relevant)
 
+- 2026-11-19: Limit reply also for real exhaustion (plugin 1.20.0): a window at
+  100% used with the proxy's cooldown set counts as held back. Accounts with
+  paid extra usage or credits beyond the plan would still be cooled by the
+  proxy only after a real refusal, so the rule holds there too.
+
 - 2026-11-19: Limit reply (plugin 1.19.0). The plugin declares the CLIProxyAPI
   v8 `request_interceptor` capability with `request_interceptor_omit_body_*`
   (checked against v8.0.69) and answers with a provider-style 429 while the

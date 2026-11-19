@@ -354,21 +354,39 @@ def banked_view(entry: dict | None, now: datetime) -> dict | None:
             "result": result.get("text") or "", "spent": bool(result.get("spent")), "nonce": result.get("nonce") or ""}
 
 
-def limit_block(rows: list[dict], now: datetime) -> dict | None:
-    """What the plugin answers while account limits have stopped every usable
-    account of a provider: a provider-style "usage limit reached" (HTTP 429)
-    instead of the proxy's generic "no auth available" (503), which clients
-    retry and then show as a server fault.
-
-    Only when at least one account is stopped by its limit and none is usable
-    (on and not stopped); a provider whose accounts are all off by hand or after
-    access loss keeps the proxy's own answer. The block lasts until the first
-    stopped account is due back; the plugin also ignores a stale status file."""
-    stopped = [r for r in rows if r.get("stopped") and r.get("until")]
-    if not stopped or any(r["enabled"] and not r.get("stopped") for r in rows):
+def _back_at(row: dict, now: datetime) -> datetime | None:
+    """When an account held back by a limit is due back: its own limit's stop
+    time, or the reset of a window it has really used up (100% used and the
+    proxy cooling it down, so the proxy would answer "no auth available"
+    itself). None for an account that is usable or off for another reason."""
+    if row.get("stopped") and row.get("until"):
+        return datetime.fromisoformat(row["until"])
+    if not row["enabled"] or not row.get("cooling"):
         return None
-    first = min(stopped, key=lambda r: datetime.fromisoformat(r["until"]))
-    until = datetime.fromisoformat(first["until"])
+    times = [datetime.fromisoformat(reset) for used, reset in ((row.get("five_used"), row.get("five_reset")),
+                                                                 (row.get("week_used"), row.get("week_reset")))
+             if used is not None and used >= 100 and reset and datetime.fromisoformat(reset) > now]
+    return max(times) if times else None
+
+
+def limit_block(rows: list[dict], now: datetime) -> dict | None:
+    """What the plugin answers while no account of a provider can serve because
+    of usage limits: a provider-style "usage limit reached" (HTTP 429) instead
+    of the proxy's generic "no auth available" (503), which clients retry and
+    then show as a server fault.
+
+    Only when at least one account is held back by a limit (stopped by its
+    account limit, or really used up as above) and none is usable; a provider
+    whose accounts are all off by hand or after access loss keeps the proxy's
+    own answer. The block lasts until the first held account is due back; the
+    plugin also ignores a stale status file."""
+    back = {id(r): _back_at(r, now) for r in rows}
+    held = [r for r in rows if back[id(r)]]
+    usable = [r for r in rows if r["enabled"] and not r.get("stopped") and not back[id(r)]]
+    if not held or usable:
+        return None
+    first = min(held, key=lambda r: back[id(r)])
+    until = back[id(first)]
     if until <= now:
         return None
     week = first.get("week_reset")
@@ -376,6 +394,8 @@ def limit_block(rows: list[dict], now: datetime) -> dict | None:
         and first.get("five_reset") != week
     local = until.astimezone(LOCAL)
     text = f"{local:%H:%M}" if local.date() == now.astimezone(LOCAL).date() else f"{local:%a %H:%M}"
+    stops = {bool(r.get("stopped")) for r in held}
+    reason = "account_limit" if stops == {True} else "used_up" if stops == {False} else "mixed"
 
     def unix(iso):
         return int(datetime.fromisoformat(iso).timestamp()) if iso else 0
@@ -383,7 +403,7 @@ def limit_block(rows: list[dict], now: datetime) -> dict | None:
     def used(value, blocked):
         return 100.0 if blocked else (round(float(value), 1) if value is not None else 0.0)
     return {"until": until.isoformat(), "until_unix": int(until.timestamp()), "until_text": text,
-            "window": "weekly" if weekly else "five_hour",
+            "window": "weekly" if weekly else "five_hour", "reason": reason,
             "five_used": used(first.get("five_used"), not weekly),
             "five_reset_unix": unix(first.get("five_reset")) or (0 if weekly else int(until.timestamp())),
             "week_used": used(first.get("week_used"), weekly),

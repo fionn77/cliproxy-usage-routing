@@ -285,7 +285,7 @@ func TestBankedResetLineAndButton(t *testing.T) {
 			{Account: "claude-none", Enabled: true}}}}})
 	out := string(render(loadStatus(path, now)))
 	for _, want := range []string{
-		`1 banked reset · expires <time datetime="2026-10-22T16:00:00&#43;00:00" data-f="moment">Thu 18:00</time>`,
+		`1 banked reset <span class="bexp">expires <time datetime="2026-10-22T16:00:00&#43;00:00" data-f="moment">Thu 18:00</time></span>`,
 		`<button type="button" class="banked-use" data-account="claude-gmail" data-usable="true" disabled>Use</button>`,
 		`data-account="claude-john" data-usable="false" title="usable once this account is at its limit" disabled>`,
 		`<span class="bwhy">usable once this account is at its limit</span>`,

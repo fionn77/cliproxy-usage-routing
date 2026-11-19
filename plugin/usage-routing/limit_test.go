@@ -144,3 +144,16 @@ func TestInterceptMethodsAnswerEnvelopes(t *testing.T) {
 }
 
 func itoa(v int64) string { b, _ := json.Marshal(v); return string(b) }
+
+func TestMessageNamesTheCause(t *testing.T) {
+	for reason, want := range map[string]string{"": "is at the limit set on the Usage routing page",
+		"account_limit": "is at the limit set", "used_up": "every Codex account has used up its allowance.",
+		"mixed": "used up its allowance or is at the limit"} {
+		block := fiveHourBlock()
+		block.Reason = reason
+		resp := limitReply("codex", "openai-response", block, limitNow)
+		if !strings.Contains(string(resp.ResponseBody), want) {
+			t.Errorf("%q: %s", reason, resp.ResponseBody)
+		}
+	}
+}
