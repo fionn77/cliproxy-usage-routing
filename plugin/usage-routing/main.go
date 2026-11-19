@@ -1,11 +1,12 @@
 // usage-routing: dashboard face of the cliproxy-usage controller.
 //
-// The plugin is passive. It declares the controller's rule switches as
+// The plugin never picks credentials. It declares the controller's rule switches as
 // config fields, so they appear on the Management Center's Plugins page
 // (stored under plugins.configs.usage-routing), and it adds a "Usage routing"
 // menu page that renders the status file the controller writes after each
-// run. It does not pick credentials or touch requests; the controller keeps
-// doing that through credential priorities, which preserves session affinity.
+// run. Its one request hook (limit.go) answers like an out-of-usage provider
+// while account limits have stopped every account. Routing stays with the
+// controller, through credential priorities, which preserves session affinity.
 //
 // Resource pages are not management-authenticated, so the status file holds
 // only account short names, usage percentages and reasons.
@@ -50,13 +51,14 @@ import "C"
 import (
 	"encoding/json"
 	"os"
+	"time"
 	"unsafe"
 )
 
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.18.0"
+	version              = "1.19.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -152,7 +154,11 @@ func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t,
 		writeResponse(response, errorEnvelope("invalid_method", "method is required"))
 		return 1
 	}
-	raw, ok := handleMethod(C.GoString(method))
+	var body []byte
+	if request != nil && requestLen > 0 {
+		body = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
+	}
+	raw, ok := handleMethod(C.GoString(method), body)
 	writeResponse(response, raw)
 	if !ok {
 		return 1
@@ -170,8 +176,12 @@ func cliproxyPluginFree(ptr unsafe.Pointer, _ C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() {}
 
-func handleMethod(method string) ([]byte, bool) {
+func handleMethod(method string, request []byte) ([]byte, bool) {
 	switch method {
+	case "request.intercept_before":
+		return okEnvelope(intercept(request, statusPath, time.Now())), true
+	case "request.intercept_after":
+		return okEnvelope(interceptResponse{}), true
 	case "plugin.register", "plugin.reconfigure":
 		return okEnvelope(map[string]any{
 			"schema_version": schemaVersion,
@@ -182,7 +192,10 @@ func handleMethod(method string) ([]byte, bool) {
 				"GitHubRepository": "https://github.com/fionn77/cliproxy-usage-routing",
 				"ConfigFields":     fields(statusPath),
 			},
-			"capabilities": map[string]any{"management_api": true},
+			// The interceptor answers like an out-of-usage provider while limits have
+			// stopped every account (limit.go); it never needs the request body.
+			"capabilities": map[string]any{"management_api": true, "request_interceptor": true,
+				"request_interceptor_omit_body_before": true, "request_interceptor_omit_body_after": true},
 		}), true
 	case "management.register":
 		return okEnvelope(map[string]any{

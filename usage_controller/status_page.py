@@ -354,6 +354,42 @@ def banked_view(entry: dict | None, now: datetime) -> dict | None:
             "result": result.get("text") or "", "spent": bool(result.get("spent")), "nonce": result.get("nonce") or ""}
 
 
+def limit_block(rows: list[dict], now: datetime) -> dict | None:
+    """What the plugin answers while account limits have stopped every usable
+    account of a provider: a provider-style "usage limit reached" (HTTP 429)
+    instead of the proxy's generic "no auth available" (503), which clients
+    retry and then show as a server fault.
+
+    Only when at least one account is stopped by its limit and none is usable
+    (on and not stopped); a provider whose accounts are all off by hand or after
+    access loss keeps the proxy's own answer. The block lasts until the first
+    stopped account is due back; the plugin also ignores a stale status file."""
+    stopped = [r for r in rows if r.get("stopped") and r.get("until")]
+    if not stopped or any(r["enabled"] and not r.get("stopped") for r in rows):
+        return None
+    first = min(stopped, key=lambda r: datetime.fromisoformat(r["until"]))
+    until = datetime.fromisoformat(first["until"])
+    if until <= now:
+        return None
+    week = first.get("week_reset")
+    weekly = bool(week) and abs((datetime.fromisoformat(week) - until).total_seconds()) < 120 \
+        and first.get("five_reset") != week
+    local = until.astimezone(LOCAL)
+    text = f"{local:%H:%M}" if local.date() == now.astimezone(LOCAL).date() else f"{local:%a %H:%M}"
+
+    def unix(iso):
+        return int(datetime.fromisoformat(iso).timestamp()) if iso else 0
+
+    def used(value, blocked):
+        return 100.0 if blocked else (round(float(value), 1) if value is not None else 0.0)
+    return {"until": until.isoformat(), "until_unix": int(until.timestamp()), "until_text": text,
+            "window": "weekly" if weekly else "five_hour",
+            "five_used": used(first.get("five_used"), not weekly),
+            "five_reset_unix": unix(first.get("five_reset")) or (0 if weekly else int(until.timestamp())),
+            "week_used": used(first.get("week_used"), weekly),
+            "week_reset_unix": unix(week) or (int(until.timestamp()) if weekly else 0)}
+
+
 def enable_view(result: dict | None) -> dict | None:
     """The last Enable's outcome for an account card (30 minutes)."""
     if not result:
@@ -444,6 +480,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                           "order_mode": policy.get("order_mode", {}).get(provider, "strict"),
                           "order_mode_field": f"order_mode_{provider}",
                           "reset_watch": watch_view(report.get("reset_watch", {}).get(provider), now),
+                          "limit_block": limit_block(rows, now),
                           "orders": orders,
                           "choices": [r["account"] for r in rows if r["account"] in policy["aliases"]]})
     return {

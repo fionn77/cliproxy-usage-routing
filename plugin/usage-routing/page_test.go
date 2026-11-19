@@ -142,7 +142,7 @@ func TestStaleAndMissing(t *testing.T) {
 }
 
 func TestRegisterDeclaresFieldsAndPage(t *testing.T) {
-	raw, ok := handleMethod("plugin.register")
+	raw, ok := handleMethod("plugin.register", nil)
 	if !ok {
 		t.Fatal("register failed")
 	}
@@ -156,7 +156,8 @@ func TestRegisterDeclaresFieldsAndPage(t *testing.T) {
 			Capabilities map[string]bool
 		}
 	}
-	if err := json.Unmarshal(raw, &env); err != nil || !env.OK || !env.Result.Capabilities["management_api"] {
+	if err := json.Unmarshal(raw, &env); err != nil || !env.OK || !env.Result.Capabilities["management_api"] ||
+		!env.Result.Capabilities["request_interceptor"] || !env.Result.Capabilities["request_interceptor_omit_body_before"] {
 		t.Fatalf("bad register envelope: %s", raw)
 	}
 	// The host rejects a plugin when any of these is empty.
@@ -167,7 +168,7 @@ func TestRegisterDeclaresFieldsAndPage(t *testing.T) {
 	if len(env.Result.Metadata.ConfigFields) < len(configFields) {
 		t.Fatal("config fields missing")
 	}
-	if _, ok := handleMethod("scheduler.pick"); ok {
+	if _, ok := handleMethod("scheduler.pick", nil); ok {
 		t.Fatal("plugin must not handle scheduling")
 	}
 }

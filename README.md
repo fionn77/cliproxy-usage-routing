@@ -167,6 +167,41 @@ re-enables at the recorded reset time.
   Plugins page after the next run and a proxy restart (the plugin declares its
   fields at load time from `limit_fields` in the status file).
 
+### What clients see when every account is stopped
+
+With every usable account of a provider stopped by its limit, the proxy alone
+would answer "no auth available" (HTTP 503). Clients treat that as a server
+fault: Claude Code retried 9 times and then printed nothing, Codex reconnected
+for 28 seconds and then showed the raw error. Instead, the plugin's request
+interceptor answers like the provider does when its usage is gone, one HTTP
+429 per request:
+
+- Claude-format requests (`/v1/messages`): Anthropic's `rate_limit_error` with
+  the `anthropic-ratelimit-unified-*` headers (status `rejected`, reset,
+  window). Claude Code stops at once and shows
+  `API Error: Request rejected (429) · You've hit your usage limit. It resets at 19:10 (in 1h 4m) ...`.
+- Other formats (`/v1/responses`, `/v1/chat/completions`): OpenAI's
+  `usage_limit_reached` with `resets_at`, plus the `x-codex-*` headers for
+  Codex models. Codex shows its own "You've hit your usage limit. Try again at
+  7:10 PM."
+
+The controller decides: `providers[].limit_block` in the status file is set
+only when at least one account is stopped by its limit and none is on and
+unstopped, and lasts until the first stopped account is due back (accounts
+off by hand or after access loss keep the proxy's own answer). The plugin maps
+the requested model to a provider (`claude*` → claude; `gpt*`, `*codex*`,
+`o<digit>*` → codex), never sees the request body
+(`request_interceptor_omit_body_*`), ignores a status file older than 10
+minutes or a block whose time has passed, and lets anything unexpected
+through. A request with the header `X-Usage-Routing-Test: limit` gets the
+reply as if blocked (marked `X-Usage-Routing-Test: simulated`) without
+affecting other requests: point a client at the proxy with that header to see
+it live (`ANTHROPIC_CUSTOM_HEADERS` for Claude Code, `http_headers` in a Codex
+provider block).
+
+Requests that bypass the proxy (the Claude or ChatGPT apps signed in directly)
+are not limited.
+
 ## Your account order
 
 Above each provider's cards are two lists, **5-hour window** and **Weekly**.
@@ -354,9 +389,10 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
 
 ## The dashboard plugin
 
-`plugin/usage-routing` declares no scheduler, executor or request hook. It
-provides:
+`plugin/usage-routing` declares no scheduler or executor. It provides:
 
+- **The limit reply** (request interceptor, body omitted): see
+  [What clients see when every account is stopped](#what-clients-see-when-every-account-is-stopped).
 - **Settings on the Plugins page.** Its `ConfigFields` render as a form under
   Plugins → usage-routing and are stored in `plugins.configs.usage-routing` in
   the proxy config. The controller reads that subtree each run through

@@ -126,6 +126,15 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
 
 ## Change log (portability-relevant)
 
+- 2026-11-19: Limit reply (plugin 1.19.0). The plugin declares the CLIProxyAPI
+  v8 `request_interceptor` capability with `request_interceptor_omit_body_*`
+  (checked against v8.0.69) and answers with a provider-style 429 while the
+  status file's `providers[].limit_block` is set. The model-to-provider match
+  (`claude*`, `gpt*`, `*codex*`, `o<digit>*`) is built in; a proxy that pools
+  other providers for those model names would need it made a setting. The live
+  service (`cliproxy-usage-live.service`) keeps controller code in memory:
+  restart it after updating the checkout.
+
 - 2026-11-19: Enable for turned-off accounts (page button, `enable-account`),
   with an immediate access check. The signed-out card links to the Management
   Center's `/management.html#/oauth` page (same origin as the plugin page); a

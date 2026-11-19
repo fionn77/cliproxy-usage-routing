@@ -84,6 +84,7 @@ type provider struct {
 	ExampleOther      string      `json:"example_other"`
 	Orders            []orderList `json:"orders"`
 	ResetWatch        *watchView  `json:"reset_watch"`
+	LimitBlock        *limitBlock `json:"limit_block"`
 }
 
 // watchView is a provider's reset watch line, shown only for what is still to
