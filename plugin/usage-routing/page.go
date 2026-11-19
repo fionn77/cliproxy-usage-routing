@@ -155,7 +155,17 @@ type account struct {
 	Score     string       `json:"score"`
 	Reasons   []string     `json:"reasons"`
 	Note      string       `json:"note"`
+	Access    string       `json:"access"`
 	Banked    *bankedView  `json:"banked"`
+	Enable    *enableView  `json:"enable"`
+}
+
+// enableView is the outcome of the last Enable (button or enable-account):
+// the controller turns the account on, checks access and says what happened.
+type enableView struct {
+	Result string `json:"result"`
+	OK     bool   `json:"ok"`
+	Nonce  string `json:"nonce"`
 }
 
 // bankedView is an account's banked resets (resets you apply yourself): the
@@ -336,7 +346,8 @@ var config=JSON.parse(content.dataset.config||'{}');
 if(expected&&JSON.parse(content.dataset.pendingLimits||'[]').some(function(k){return Object.prototype.hasOwnProperty.call(expected,k);})){return false;}
 if(expected&&expected.rename_account&&!content.querySelector('section[data-key="'+CSS.escape(expected.rename_account.split('>')[1])+'"]')){return false;}
 if(expected&&expected.banked_reset_request&&!content.querySelector('[data-banked-nonce="'+CSS.escape(expected.banked_reset_request.split('>')[1])+'"]')){return false;}
-if(expected&&(!Object.keys(expected).every(function(k){return k==='rename_account'||k==='banked_reset_request'||config[k]===expected[k];})||Number(content.dataset.applyErrors)>0||
+if(expected&&expected.enable_account_request&&!content.querySelector('[data-enable-nonce="'+CSS.escape(expected.enable_account_request.split('>')[1])+'"]')){return false;}
+if(expected&&(!Object.keys(expected).every(function(k){return k==='rename_account'||k==='banked_reset_request'||k==='enable_account_request'||config[k]===expected[k];})||Number(content.dataset.applyErrors)>0||
 (expected.usage_refresh_request&&Number(content.dataset.pollRequest)!==expected.usage_refresh_request))){return false;}
 if(revision!==startedRevision){return false;}if(!canRefresh(expected)){return !!expected;}
 localize(content);localize(updated);patch(document.getElementById('status-content'),content);patch(document.getElementById('updated'),updated);wireEditors();
@@ -354,7 +365,7 @@ var b=atob(raw.slice(9)),o=new Uint8Array(b.length);for(var i=0;i<b.length;i++){
 var s=JSON.parse(txt);return (s&&s.state&&s.state.managementKey)||null;}catch(e){return null;}}
 function key(){return sessionStorage.getItem(KEY)||dashKey();}
 function askKey(note){keyForm.hidden=false;say(note||'Enter the management key to save changes.',!!note);keyForm.querySelector('input').focus();}
-var EDITS_KEY='usage-routing-edits',ONCE={usage_refresh_request:1,banked_reset_request:1,rename_account:1};
+var EDITS_KEY='usage-routing-edits',ONCE={usage_refresh_request:1,banked_reset_request:1,rename_account:1,enable_account_request:1};
 var undoBtn=document.getElementById('undo'),redoBtn=document.getElementById('redo'),edits=loadEdits();
 function loadEdits(){try{var h=JSON.parse(sessionStorage.getItem(EDITS_KEY)||'');if(h&&Array.isArray(h.undo)&&Array.isArray(h.redo)){return h;}}catch(e){}return {undo:[],redo:[]};}
 function currentConfig(){try{return JSON.parse(document.getElementById('status-content').dataset.config||'{}');}catch(e){return {};}}
@@ -392,9 +403,10 @@ busy--;if(r.status===401||r.status===403){sessionStorage.removeItem(KEY);pending
 if(!r.ok){say('Save failed: HTTP '+r.status,true);return;}
 remember(values,mode);if(revision!==savedRevision){return;}if(done){done();}say((mode==='undo'?'Undone':mode==='redo'?'Redone':'Saved')+'. Applying…');confirmApplied(values,savedRevision);
 },function(e){busy--;say('Save failed: '+e.message,true);});}
-async function confirmApplied(values,savedRevision){confirming++;var banked=values.banked_reset_request,until=Date.now()+(banked?60000:15000);
+async function confirmApplied(values,savedRevision){confirming++;var banked=values.banked_reset_request,enable=values.enable_account_request,until=Date.now()+(banked||enable?60000:15000);
 try{while(revision===savedRevision&&Date.now()<until){if(await refresh(values)){if(revision===savedRevision){
-var out=banked&&document.querySelector('[data-banked-nonce="'+CSS.escape(banked.split('>')[1])+'"] .bresult');say(out?out.textContent:'Saved and applied.',!!out&&!out.classList.contains('spent'));}return;}await new Promise(function(resolve){setTimeout(resolve,150);});}
+var out=banked&&document.querySelector('[data-banked-nonce="'+CSS.escape(banked.split('>')[1])+'"] .bresult'),en=enable&&document.querySelector('[data-enable-nonce="'+CSS.escape(enable.split('>')[1])+'"]');
+if(en){say(en.dataset.key+': '+en.dataset.enableResult,en.dataset.enableOk!=='true');}else{say(out?out.textContent:'Saved and applied.',!!out&&!out.classList.contains('spent'));}}return;}await new Promise(function(resolve){setTimeout(resolve,150);});}
 if(revision===savedRevision){say('Saved. Waiting for the controller; check the status below.',true);}}
 finally{confirming--;}}
 keyForm.addEventListener('submit',function(e){e.preventDefault();var v=keyForm.querySelector('input').value.trim();if(!v){return;}
@@ -476,8 +488,11 @@ function wireBanked(b){b.disabled=b.dataset.usable!=='true';if(wired.has(b)){ret
 b.addEventListener('click',function(){if(b.dataset.usable!=='true'){return;}
 if(!window.confirm('Use one banked reset of '+b.dataset.account+' now? It clears the account\'s usage limits and cannot be undone.')){return;}
 b.disabled=true;save({banked_reset_request:b.dataset.account+'>'+Date.now()});});}
+function wireEnable(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
+b.addEventListener('click',function(){b.disabled=true;save({enable_account_request:b.dataset.account+'>'+Date.now()});});}
 function wireEditors(){
 document.querySelectorAll('section.acct').forEach(wireRename);
+document.querySelectorAll('button.enable-btn').forEach(wireEnable);
 document.querySelectorAll('button.banked-use').forEach(wireBanked);
 document.querySelectorAll('.olist').forEach(wireList);
 document.querySelectorAll('button.order-mode').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
@@ -614,7 +629,7 @@ form.setting button:hover{border-color:var(--accent)}
 .accts{position:relative;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:12px}
 .acct{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:14px 16px}
 .acct.pref{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-wash)}
-.acct.disabled{opacity:.6}
+.acct.disabled>:not(.access){opacity:.6}
 .head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
 .name{font-weight:650;font-size:15px}
 .head .rank{margin-left:auto}
@@ -668,6 +683,17 @@ form.rename .why{flex-basis:100%;font-size:12px;color:var(--critical)}
 .banked-use{font:inherit;font-size:12px;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:2px 12px;cursor:pointer}
 .banked-use:hover:not(:disabled){border-color:var(--accent)}.banked-use:disabled{cursor:default;opacity:.5}
 .banked-use:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.access{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px;padding:9px 11px;border:1px solid var(--line);border-left:3px solid var(--serious);border-radius:8px;font-size:12.5px;color:var(--ink2)}
+.access.off{border-left-color:var(--neutral)}
+.access b{color:var(--ink);font-weight:600}
+.access .atext{flex:1 1 220px}
+.access .ahint{display:block;color:var(--muted);margin-top:2px}
+.access .aresult{display:block;color:var(--critical);margin-top:4px}
+.access .aact{display:flex;flex-wrap:wrap;gap:8px}
+.abtn{font:inherit;font-size:12px;line-height:18px;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:3px 12px;cursor:pointer;text-decoration:none;white-space:nowrap}
+.abtn.primary{color:#fff;background:var(--accent);border-color:var(--accent);font-weight:600}
+.abtn:hover:not(:disabled){border-color:var(--accent)}.abtn:disabled{cursor:default;opacity:.5}
+.abtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .foot{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
 .foot b{color:var(--ink2);font-weight:600;font-variant-numeric:tabular-nums}
 .why{color:var(--ink2)}
@@ -753,6 +779,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{define "pace"}}<span class="pace{{if eq .State "exhausted"}} exhausted{{end}}" tabindex="0" role="img" aria-label="{{or .Label "Pace unavailable"}}" title="{{or .Label "Pace unavailable"}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{if eq .State "exhausted"}}<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>{{else if eq .State "ahead"}}<path d="m3 17 6-6 4 4 8-10M15 5h6v6"/>{{else if eq .State "under"}}<path d="m3 7 6 6 4-4 8 10M15 19h6v-6"/>{{else if eq .State "on"}}<path d="M4.9 19a9 9 0 1 1 14.2 0M12 13l4-5"/><circle cx="12" cy="13" r="1"/>{{else}}<path d="M7 12h10"/>{{end}}</svg></span>{{end}}
 {{define "time"}}{{if .ISO}}<time datetime="{{.ISO}}" data-f="{{.F}}">{{.Text}}</time>{{else}}{{.Text}}{{end}}{{end}}
 {{define "watchhead"}}{{.Label}}{{if .At}} {{template "time" (dict "ISO" .At "F" "moment" "Text" .AtText)}}{{end}}{{if .Text}}: “{{.Text}}”{{end}}{{end}}
+{{define "access"}}{{$out := eq .Access "refresh-revoked"}}<div class="access{{if not .Access}} off{{end}}" data-key="access"><div class="atext"><b>{{if $out}}Signed out{{else if .Access}}No access{{else}}Turned off{{end}}</b><span class="ahint">{{if $out}}Its login expired or was revoked. Sign in again with this account on the OAuth page; if it stays off afterwards, press Enable.{{else if .Access}}Its subscription or account access ended. Once it is back, press Enable.{{else}}Turned off in the proxy. Enable puts it back into rotation.{{end}}</span>{{with .Enable}}{{if not .OK}}<span class="aresult">{{.Result}}</span>{{end}}{{end}}</div><div class="aact">{{if $out}}<a class="abtn primary" href="/management.html#/oauth" target="_blank" rel="noopener">Sign in again</a>{{end}}<button type="button" class="abtn enable-btn{{if not $out}} primary{{end}}" data-account="{{.Account}}" disabled>Enable</button></div></div>{{end}}
 {{define "meter"}}<div class="meter" data-key="{{.Label}}"><div class="row"><span>{{.Label}}</span><span class="balance"><span class="val">{{if ge .W 0}}{{.W}}% <small>left</small>{{else}}<small>No data</small>{{end}}</span>{{template "pace" .Pace}}</span></div>
 <div class="track" data-label="{{.Label}}" data-w="{{.W}}"{{if .Pace.TimeLeft}} data-t="{{width .Pace.TimeLeft}}"{{end}}{{if .Limit.Field}}{{if .Limit.On}} data-limit="{{.Limit.Value}}"{{end}}{{else if ge .L 0}} data-limit="{{.L}}"{{end}}><div class="fills"><div class="bar" role="meter" aria-label="{{.Label}} left" aria-valuemin="0" aria-valuemax="100"{{if ge .W 0}} aria-valuenow="{{.W}}"{{end}} style="width:{{if ge .W 0}}{{.W}}{{else}}0{{end}}%"></div>{{if .Limit.Field}}<div class="reserve" style="width:{{reserve .W .Limit.Value}}%"{{if not .Limit.On}} hidden{{end}}></div>{{end}}{{with gap .W .Pace}}<div class="gap{{if .Over}} over{{end}}" style="left:{{.From}}%;width:{{.Size}}%" aria-label="{{.Title}}"></div>{{end}}</div>{{if .Limit.Field}}<div class="mark" style="left:{{.Limit.Value}}%"{{if not .Limit.On}} hidden{{end}} aria-hidden="true"></div><input class="limit-slider" type="range" min="0" max="100" step="1" value="{{.Limit.Value}}" aria-label="{{.Label}} limit for {{.Account}}, percent left"{{if not .Limit.On}} hidden{{end}} disabled>{{else if ge .L 0}}<div class="mark" style="left:{{.L}}%" title="limit {{.L}}%" aria-hidden="true"></div>{{end}}</div>
 <div class="when">{{if .At}}resets {{template "time" (dict "ISO" .ISO "F" "day" "Text" .At)}}{{if .In}} · {{.In}}{{end}}{{else}}reset time unknown{{end}}</div>
@@ -770,13 +797,13 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{with .ResetWatch}}{{if ne .State "quiet"}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} (<time class="left" datetime="{{.Expected}}" data-f="until">{{.Countdown}}</time>){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}</div>{{if .Sources}}<div class="wsrc">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div>{{end}}</div>{{end}}{{end}}
 {{if and (gt (len .Accounts) 1) .Orders}}<div class="orders" data-choices="{{join .Choices}}">{{range .Orders}}{{$label := .Label}}<div class="olist" data-key="order-{{.Field}}" data-order-field="{{.Field}}"><div class="otitle"><span>{{.Label}}</span><span class="hint" hidden>drag to reorder · drop onto a row to share it</span></div><div class="tiers">{{range $i, $t := .Tiers}}<div class="tier{{if gt (len $t) 1}} shared{{end}}" data-key="place-{{inc $i}}"><span class="place">{{inc $i}}</span><div class="chips">{{range $t}}<span class="chip{{if .Chosen}} chosen{{end}}" data-key="{{.Account}}" data-account="{{.Account}}" tabindex="0" role="button" aria-label="{{.Account}}, place {{inc $i}} in the {{$label}} order; drag or press the up and down arrow keys to move"{{if .Chosen}} title="New conversations start here"{{end}}><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{{.Account}}{{with .State}} <small>{{.}}</small>{{end}}</span>{{end}}</div></div>{{end}}</div></div>{{end}}</div>{{end}}
 <div class="accts">{{range .Accounts}}
-<section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}">
+<section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}"{{with .Enable}} data-enable-nonce="{{.Nonce}}" data-enable-result="{{.Result}}" data-enable-ok="{{.OK}}"{{end}}>
 <div class="head"><div class="name"{{if .Preferred}} title="Selected for new conversations"{{end}}>{{.Account}}</div><button type="button" class="rename-btn" aria-label="Rename {{.Account}}" title="Rename" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button><form class="rename" data-old="{{.Account}}" hidden><input type="text" value="{{.Account}}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="New name for {{.Account}}"><button type="submit">Save</button><button type="button" class="cancel">Cancel</button></form></div>
 {{template "meter" (dict "Label" "5-hour window" "W" (width .FivePct) "L" (width .LimitPct) "At" .FiveAt "ISO" .FiveISO "In" .FiveIn "Limit" .FiveLimit "Account" .Account "Pace" .FivePace)}}
 {{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "ISO" .WeekISO "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
 
 {{$acct := .Account}}{{with .Banked}}<div class="banked" data-key="banked" data-banked-nonce="{{.Nonce}}">{{if .Available}}<span class="bcount">{{.Available}} banked reset{{if gt .Available 1}}s{{end}}{{if .Expires}} · expires {{template "time" (dict "ISO" .Expires "F" "moment" "Text" .ExpiresText)}}{{end}}</span><button type="button" class="banked-use" data-account="{{$acct}}" data-usable="{{.Usable}}"{{if not .Usable}} title="{{.Why}}"{{end}} disabled>Use</button>{{if and (not .Usable) .Why}}<span class="bwhy">{{.Why}}</span>{{end}}{{end}}{{if .Result}}<span class="bresult{{if .Spent}} spent{{end}}">{{.Result}}</span>{{end}}</div>{{end}}
-{{if or .Stopped (not .Enabled) .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if not .Enabled}}<span>Disabled</span>{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
+{{if and (not .Enabled) (not .Stopped)}}{{template "access" .}}{{else if or .Stopped .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
 </section>{{end}}</div></div>{{end}}
 <details id="routing-settings" class="routing-settings"><summary>Routing settings <span class="settings-hint">Account selection and switching rules</span></summary>
 <div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{if .Sources}}<details class="sites"><summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Tracker sites<span class="count">{{siteCount .Sources}}</span></summary><div class="site-list">{{range .Sources}}<div class="site-group{{if .Off}} off{{end}}"><span class="who">{{.Provider}}{{if .Off}} · off{{end}}</span>{{range .Sites}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}</div>{{end}}{{with .Note}}<p>{{.}}</p>{{end}}</div></details>{{else}}{{with .Note}}<p>{{.}}</p>{{end}}{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>

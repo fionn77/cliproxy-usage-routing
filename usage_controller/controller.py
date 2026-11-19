@@ -200,6 +200,7 @@ def collect(api: Management, policy: dict, state: dict, now: datetime, record: b
     """Accounts for every configured provider plus fetch notes."""
     fetch_state = state.setdefault("fetch", {})
     stopped = state.setdefault("stopped", {})
+    waived = state.get("access_ok") or {}
     accounts, notes = [], {}
     for auth_file in api.auth_files():
         provider = auth_file.get("provider") or auth_file.get("type")
@@ -216,7 +217,7 @@ def collect(api: Management, policy: dict, state: dict, now: datetime, record: b
             fetch_state.pop(name, None)
             if record:
                 auth_holds.pop(name, None)
-        auth_failure = health.detect(auth_file, fetch_state.get(name, {}))
+        auth_failure = health.detect(auth_file, fetch_state.get(name, {}), waived.get(name))
         usage = None
         # Usage is still readable for a disabled credential; held accounts need it to resume.
         if (not disabled or held) and not auth_failure:
@@ -242,7 +243,7 @@ def collect(api: Management, policy: dict, state: dict, now: datetime, record: b
                     note_banked(api, provider, auth_file, usage.banked, state, now)
             if error:
                 notes[name] = error
-        auth_failure = health.detect(auth_file, fetch_state.get(name, {}))
+        auth_failure = health.detect(auth_file, fetch_state.get(name, {}), waived.get(name))
         held_reason = (auth_holds.get(name) or {}).get("reason")
         if auth_failure or (disabled and held_reason in health.REASONS):
             prefix = "access disabled: " if disabled else "access unavailable: "
@@ -288,6 +289,14 @@ def banked_of(state: dict, name: str, now: datetime) -> dict | None:
     if not entry and not result:
         return None
     return {**(entry or {"available": 0, "usable": False}), "result": result}
+
+
+def enable_result_of(state: dict, name: str, now: datetime) -> dict | None:
+    """The outcome of the last Enable (page or `enable-account`), for 30 minutes."""
+    result = (state.get("enable_results") or {}).get(name)
+    if result and now - datetime.fromisoformat(result["at"]) <= timedelta(minutes=30):
+        return result
+    return None
 
 
 def enforce_limits(api: Management, accounts: list, policy: dict, state: dict,
@@ -416,6 +425,7 @@ def table(accounts, decisions, notes, now, stopped=None, state=None) -> list:
                 ((state or {}).get("auth_disabled", {}).get(account.name) or {}).get("reason")
                 if account.disabled else None),
             "banked": banked_of(state or {}, account.name, now),
+            "enable": enable_result_of(state or {}, account.name, now),
         })
     return rows
 

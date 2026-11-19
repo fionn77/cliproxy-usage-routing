@@ -2,7 +2,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
-from usage_controller import controller, health
+from usage_controller import cli, controller, health, policy as policy_mod, status_page
 from usage_controller.mgmt import ManagementError
 from tests import test_usage_and_controller as cycle_tests
 from tests.test_usage_and_controller import FakeAPI, files, BODIES, NOW
@@ -144,3 +144,78 @@ class AccountHealth(unittest.TestCase):
         report = self.run_cycle(api)
         self.assertNotIn("private@example.com", str(report))
         self.assertNotIn("SECRET", controller.STATE_PATH.read_text())
+
+
+class EnableAccount(unittest.TestCase):
+    """The explicit way back: the page's Enable button and `enable-account`."""
+    setUp = cycle_tests.Cycle.setUp
+
+    def signed_out(self, refuse=True):
+        # As live on 2026-11-19: the proxy had disabled claude-gmail itself; turning
+        # it on leaves its "invalid grant" mark and the usage check answers 401.
+        data = files()
+        data[0].update(status="disabled", disabled=True, unavailable=True,
+                       status_message="disabled (invalid grant)", updated_at="t1")
+        api = FakeAPI(data, BODIES)
+        plain = api.set_disabled
+        def set_disabled(name, disabled):
+            plain(name, disabled)
+            for f in api.files:
+                if f["name"] == name:
+                    f["status"] = "disabled" if disabled else "error"
+        api.set_disabled = set_disabled
+        original = api.api_call
+        api.api_call = lambda call: (401, {"error": {"message": "unauthorized"}}) \
+            if refuse and call["auth_index"] == "1" else original(call)
+        controller.save_state({"auth_disabled": {"claude-gmail.json": {"since": NOW.isoformat(), "reason": "refresh-revoked"}},
+                               "fetch": {"claude-gmail.json": {"failures": 40, "next_after": NOW.isoformat()}}})
+        return api
+
+    def enable(self, api):
+        with mock.patch.object(controller, "now_utc", return_value=NOW):
+            return cli.enable_account(api, self.policy, "claude-gmail.json", "1700")
+
+    def test_still_signed_out_is_turned_off_again_with_the_reason(self):
+        api = self.signed_out()
+        out = self.enable(api)
+        self.assertEqual((out["ok"], out["code"]), (False, "refresh-revoked"))
+        self.assertEqual([w for w in api.writes if w[0] == "claude-gmail.json"],
+                         [("claude-gmail.json", "on"), ("claude-gmail.json", "off")])
+        state = controller.load_state()
+        self.assertEqual(state["auth_disabled"]["claude-gmail.json"]["reason"], "refresh-revoked")
+        self.assertNotIn("claude-gmail.json", state["fetch"])      # old backoff gone
+        self.assertEqual(state["enable_results"]["claude-gmail.json"]["nonce"], "1700")
+        self.assertNotIn("usage_refresh_request", api.plugin or {})
+
+    def test_restored_access_stays_on_despite_the_proxys_old_mark(self):
+        api = self.signed_out(refuse=False)
+        out = self.enable(api)
+        self.assertEqual((out["ok"], out["code"]), (True, "enabled"))
+        self.assertFalse(api.files[0]["disabled"])
+        self.assertIn("usage_refresh_request", api.plugin)
+        report = controller.cycle(self.policy, dry_run=False, now=NOW, api=api)
+        self.assertFalse(api.files[0]["disabled"])
+        self.assertFalse(report["auth_actions"])
+        row = next(r for r in report["accounts"] if r["name"] == "claude-gmail.json")
+        self.assertEqual((row["enabled"], row["access"], row["enable"]["text"]), (True, None, "On again."))
+        # A new mark from the proxy (the credential changed since) counts again.
+        api.files[0]["updated_at"] = "t2"
+        self.assertEqual(controller.cycle(self.policy, dry_run=False, now=NOW, api=api)["auth_actions"][0]["action"],
+                         "disabled")
+
+    def test_page_request_is_cleared_and_applied(self):
+        api = self.signed_out(refuse=False)
+        api.plugin = {"enable_account_request": "claude-gmail.json>1800"}
+        with mock.patch.object(policy_mod, "load", return_value=self.policy), \
+                mock.patch.object(controller, "now_utc", return_value=NOW):
+            cli.apply_enable_request(api)
+        self.assertEqual(api.writes[0], ("plugin", {"enable_account_request": ""}))
+        self.assertFalse(api.files[0]["disabled"])
+        view = status_page.enable_view(controller.enable_result_of(controller.load_state(), "claude-gmail.json", NOW))
+        self.assertEqual(view, {"result": "On again.", "ok": True, "nonce": "1800"})
+
+    def test_an_account_already_on_is_left_alone(self):
+        api = FakeAPI(files(), BODIES)
+        out = self.enable(api)
+        self.assertEqual(out["code"], "already")
+        self.assertFalse(api.writes)

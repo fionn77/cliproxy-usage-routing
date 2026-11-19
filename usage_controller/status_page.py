@@ -354,6 +354,13 @@ def banked_view(entry: dict | None, now: datetime) -> dict | None:
             "result": result.get("text") or "", "spent": bool(result.get("spent")), "nonce": result.get("nonce") or ""}
 
 
+def enable_view(result: dict | None) -> dict | None:
+    """The last Enable's outcome for an account card (30 minutes)."""
+    if not result:
+        return None
+    return {"result": result.get("text") or "", "ok": bool(result.get("ok")), "nonce": result.get("nonce") or ""}
+
+
 def build(report: dict, policy: dict, settings_source: str) -> dict:
     now = datetime.fromisoformat(report["at"])
     names = {row["name"]: display_name(row) for row in report["accounts"]}
@@ -396,6 +403,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                 "note": scrub(row["note"] or "", names),
                 "access": row.get("access") or "",
                 "banked": banked_view(row.get("banked"), now),
+                "enable": enable_view(row.get("enable")),
             })
         # Cards follow your order (5-hour list, then weekly) when one is saved,
         # else the routing order.

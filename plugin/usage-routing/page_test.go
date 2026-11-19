@@ -298,6 +298,35 @@ func TestBankedResetLineAndButton(t *testing.T) {
 	}
 }
 
+func TestTurnedOffAccountOffersSignInAndEnable(t *testing.T) {
+	now := time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC)
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
+		Providers: []provider{{Name: "claude", Accounts: []account{
+			{Account: "claude-gmail", Access: "refresh-revoked", Note: "access disabled: refresh credential revoked",
+				Enable: &enableView{Result: "Still signed out, so it is off again.", Nonce: "1700"}},
+			{Account: "claude-ended", Access: "access-ended"},
+			{Account: "claude-hand"},
+			{Account: "claude-held", Stopped: true},
+			{Account: "claude-on", Enabled: true, Enable: &enableView{Result: "On again.", OK: true, Nonce: "1800"}}}}}})
+	out := string(render(loadStatus(path, now)))
+	for _, want := range []string{
+		`<b>Signed out</b>`, `<a class="abtn primary" href="/management.html#/oauth" target="_blank" rel="noopener">Sign in again</a>`,
+		`<button type="button" class="abtn enable-btn" data-account="claude-gmail" disabled>Enable</button>`,
+		`data-enable-nonce="1700"`, `<span class="aresult">Still signed out, so it is off again.</span>`,
+		`<b>No access</b>`, `<button type="button" class="abtn enable-btn primary" data-account="claude-ended" disabled>Enable</button>`,
+		`<b>Turned off</b>`, `data-enable-nonce="1800" data-enable-result="On again." data-enable-ok="true"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("page lacks %q", want)
+		}
+	}
+	if strings.Count(out, `class="abtn enable-btn`) != 3 || strings.Count(out, "Sign in again</a>") != 1 {
+		t.Fatal("Enable belongs on turned-off accounts only; Sign in only on signed-out ones")
+	}
+	if strings.Contains(out, `<span class="why">access disabled`) {
+		t.Fatal("the access panel replaces the raw note")
+	}
+}
+
 func TestRuleListsItsSitesPerProvider(t *testing.T) {
 	now := time.Date(2026, 10, 18, 17, 0, 0, 0, time.UTC)
 	var o option

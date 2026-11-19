@@ -126,6 +126,13 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
 
 ## Change log (portability-relevant)
 
+- 2026-11-19: Enable for turned-off accounts (page button, `enable-account`),
+  with an immediate access check. The signed-out card links to the Management
+  Center's `/management.html#/oauth` page (same origin as the plugin page); a
+  dashboard that moves that route needs the link updated in `page.go`. State
+  adds `enable_results` and `access_ok`; plugin config gains the one-shot
+  `enable_account_request`. No new setting, dependency or timer.
+
 - 2026-11-13: Automatic access-loss disabling uses existing native auth metadata
   and usage checks, with the controller master switch. No new dependency,
   endpoint, timer or plugin binary. State adds `auth_disabled` and sanitized

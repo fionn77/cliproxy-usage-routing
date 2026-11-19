@@ -121,8 +121,20 @@ account note shows the recovery instruction; CLI reports/journal use an
 resume on a quota reset or when the controller is switched off. Existing
 manual-disabled credentials remain untouched. After restoring the subscription
 or signing in again through the proxy's normal OAuth flow, explicitly enable
-the account in the proxy. A refresh/replacement invalidates cached usage-failure
-evidence, and an explicit re-enable clears its old hold/backoff. Direct T3
+the account: the **Enable** button on its Usage routing card (a signed-out card
+also links to the Management Center's OAuth page), `cliproxy-usage
+enable-account ALIAS`, or the proxy's own switch. A refresh/replacement
+invalidates cached usage-failure evidence, and an explicit re-enable clears its
+old hold/backoff.
+
+Enable (button or command) turns the credential on, clears the controller's
+holds and backoff for it, and checks access at once with one usage call. If the
+provider still refuses the login, it is turned off again and the card says why
+("Still signed out ..."). If the check succeeds while the proxy still carries
+its old access-loss mark, that mark is ignored until the proxy updates the
+credential again (`access_ok` in `state.json`, keyed on its `updated_at`).
+The page sends it as the one-shot `enable_account_request` ("alias>nonce");
+the outcome is kept 30 minutes in `enable_results`. Direct T3
 logins are independent of the pool and are outside this controller's scope.
 
 ## Account limits: independent floors per window

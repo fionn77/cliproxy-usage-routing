@@ -1,12 +1,14 @@
 """Conservative access-loss detection using native metadata and existing usage calls.
 
 Only fixed reason codes/text leave this module. Never persist upstream bodies.
-Authentication holds are separate from quota holds and never auto-resume.
+Authentication holds are separate from quota holds and never auto-resume;
+`enable` is the explicit way back (the page's Enable button, `enable-account`).
 """
 from __future__ import annotations
 
 import re
 
+from . import usage as usage_mod
 from .mgmt import ManagementError
 
 REASONS = {
@@ -47,16 +49,29 @@ def credential_stamp(auth_file: dict) -> list:
     return [auth_file.get(k) for k in ("last_refresh", "modtime")]
 
 
-def detect(auth_file: dict, fetch: dict) -> str | None:
-    if (auth_file.get("provider") or auth_file.get("type")) not in ("claude", "codex"):
-        return None
-    # CLIProxyAPI marks a lost login either as an unavailable error or, once it has
-    # given up on the credential itself, as disabled ("disabled (invalid grant)").
+def native(auth_file: dict) -> str | None:
+    """The proxy's own access-loss mark. CLIProxyAPI marks a lost login either as
+    an unavailable error or, once it has given up on it, as disabled
+    ("disabled (invalid grant)")."""
     status = auth_file.get("status")
     if (status == "error" and auth_file.get("unavailable")) or status == "disabled":
-        found = reason(auth_file.get("status_message"))
-        if found:
-            return found
+        return reason(auth_file.get("status_message"))
+    return None
+
+
+def waiver(auth_file: dict, code: str) -> dict:
+    """Records that a usage check succeeded despite the proxy's mark `code`."""
+    return {"reason": code, "updated_at": auth_file.get("updated_at")}
+
+
+def detect(auth_file: dict, fetch: dict, waived: dict | None = None) -> str | None:
+    if (auth_file.get("provider") or auth_file.get("type")) not in ("claude", "codex"):
+        return None
+    found = native(auth_file)
+    # A mark left over from before an explicit, verified Enable is ignored until
+    # the proxy updates the credential again.
+    if found and waived != waiver(auth_file, found):
+        return found
     cached = fetch.get("auth_failure")
     if cached in REASONS and fetch.get("credential_stamp") == credential_stamp(auth_file):
         return cached
@@ -83,3 +98,50 @@ def enforce(api, accounts, policy: dict, state: dict, now, dry_run: bool):
         state.setdefault("auth_disabled", {})[account.name] = {"since": now.isoformat(), "reason": code}
         actions.append({"account": account.alias or account.provider, "action": "disabled", "reason": REASONS[code]})
     return actions, errors
+
+
+ENABLED_TEXT = "On again."
+STILL_OFF_TEXT = {
+    "refresh-revoked": "Still signed out, so it is off again. Sign in again on the OAuth page, then press Enable.",
+    "access-ended": "Still no access, so it is off again. Restore the subscription, then press Enable.",
+}
+
+
+def _find(api, name: str) -> dict | None:
+    return next((f for f in api.auth_files() if f["name"] == name), None)
+
+
+def enable(api, auth_file: dict, state: dict, now) -> dict:
+    """Explicit Enable (caller holds the run lock and saves `state`).
+
+    Turns the credential on, drops the controller's holds and backoff for it, and
+    checks access at once with one usage call. If the provider still refuses the
+    login, it is turned off again with the reason. Returns {ok, code, text}."""
+    name = auth_file["name"]
+    provider = auth_file.get("provider") or auth_file.get("type")
+    if not (auth_file.get("disabled") or auth_file.get("status") == "disabled"):
+        return {"ok": True, "code": "already", "text": "Already on."}
+    api.set_disabled(name, False)
+    for key in ("auth_disabled", "stopped", "fetch", "access_ok"):
+        state.setdefault(key, {}).pop(name, None)
+    fresh = _find(api, name) or auth_file
+    call = usage_mod.usage_request(provider, fresh)
+    status, body = None, {}
+    if call is not None:
+        try:
+            status, body = api.api_call(call)
+        except ManagementError:
+            pass
+    if status == 200:
+        mark = native(fresh)
+        if mark:
+            state["access_ok"][name] = waiver(fresh, mark)
+        return {"ok": True, "code": "enabled", "text": ENABLED_TEXT}
+    code = (usage_failure(provider, status, body or {}) if status else None) or native(fresh)
+    if code:
+        api.set_disabled(name, True)
+        state["auth_disabled"][name] = {"since": now.isoformat(), "reason": code}
+        return {"ok": False, "code": code, "text": STILL_OFF_TEXT[code]}
+    why = f"HTTP {status}" if status else "no answer"
+    return {"ok": True, "code": "unchecked",
+            "text": f"On. The access check got {why}; the controller keeps checking."}
