@@ -148,6 +148,16 @@ the account once every enabled window is back above its limit (it keeps
 reading a disabled account's usage through `api-call`); if that read fails, it
 re-enables at the recorded reset time.
 
+Each window also has a **Keep to pace** switch (`limits.ALIAS.WINDOW.pace`,
+dashboard field `limit_<alias>_<window>_pace`, CLI `limit ALIAS --window
+weekly pace` / `no-pace`). While it is on, the account is stopped whenever it
+is more than 5 points over an even pace in that window (used % minus elapsed
+% of the window, the same figure as the page's "Over pace" mark), and
+re-enabled the moment time catches up; that moment is its `until`, so the
+out-of-usage reply below names it. A 5-hour window that has not started yet
+is never over pace. With both on, whichever floor is higher applies. There is
+no hysteresis: at the line an account follows your use in small steps.
+
 - It only re-enables accounts it disabled itself (`stopped` in the state
   file). An account disabled by hand is never touched; one re-enabled by hand
   while still below its limit is disabled again at the next run, so switch the

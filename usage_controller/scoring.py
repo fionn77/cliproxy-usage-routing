@@ -50,7 +50,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from . import localtime, planner
-from .policy import order_of, window_settings
+from .policy import PACE_TOLERANCE_PCT, WINDOW_SECONDS, order_of, window_settings
 
 CLASSES = ("ok", "low-5h", "exhausted", "cooling")
 # Why an account that is first in your order is skipped, for the page.
@@ -209,45 +209,71 @@ def classify(account: Account, policy: dict, now: datetime) -> Ranked:
     return Ranked(account, klass, score, five_rem, week_rem, five_reset, week_reset, reasons)
 
 
+def pace_floor(reset: Optional[datetime], window: str, now: datetime) -> Optional[float]:
+    """The least % left that keeps a window within PACE_TOLERANCE_PCT of an
+    even pace: the share of its time still to run, minus the tolerance. None
+    while the window's time is unknown (no reset, or one outside the window)."""
+    if reset is None:
+        return None
+    length = WINDOW_SECONDS[window]
+    left = (reset - now).total_seconds()
+    if not 0 < left <= length:
+        return None
+    return left / length * 100 - PACE_TOLERANCE_PCT
+
+
+def _pace_back(reset: datetime, window: str, left: float) -> datetime:
+    """When time has caught up with `left`: back within the pace tolerance."""
+    return reset - timedelta(seconds=(left + PACE_TOLERANCE_PCT) / 100 * WINDOW_SECONDS[window])
+
+
 def over_limit(account: Account, limit: dict, policy: dict, now: datetime):
     """(below, reason, until) for an account with a limit switched on.
 
-    below is None when usage is unknown. until is the latest reset of the
-    windows under the floor: by then both are fresh again."""
+    below is None when usage is unknown. until is when every window under its
+    floor is fine again: its reset for a fixed floor, the moment time catches
+    up for a pace limit."""
     if account.usage is None:
         return None, "usage unknown", None
     # Usage only grows within a window, so an old reading still proves an
-    # account is below its floor (until that window resets); only "above the
-    # floor" needs a fresh reading.
+    # account is below its floor (until that window resets) or over pace
+    # (the pace floor only falls); only "above the floor" needs a fresh reading.
     max_age = policy.get("fetch", {}).get("passive_max_age_minutes")
     observed = account.usage.observed_at
     stale = bool(max_age and observed and now - observed > timedelta(minutes=max_age))
     five_reset, week_reset, _ = effective_resets(account, policy, now)
-    low, unknown = [], False
+    low, unknown = [], False     # (text, back at or None)
     for window, label, used, reset in (
         ("five_hour", "5h", account.usage.five_used, five_reset),
         ("weekly", "week", account.usage.week_used, week_reset)):
         cfg = window_settings(limit, window)
-        if not cfg["enabled"]:
+        if not (cfg["enabled"] or cfg["pace"]):
             continue
         if used is None and not (reset is not None and reset <= now):
             unknown = True
             continue
         if stale and reset is None:
             continue                     # cannot tell whether this window has reset since
-        left, floor = _remaining(used, reset, now), cfg["min_remaining_pct"]
-        if left < floor:
-            low.append((label, left, reset, floor))
+        left = _remaining(used, reset, now)
+        if cfg["enabled"] and left < cfg["min_remaining_pct"]:
+            low.append((label, f"left {left:.0f}%", cfg["min_remaining_pct"], reset))
+            continue
+        floor = pace_floor(reset, window, now) if cfg["pace"] else None
+        if floor is not None and left < floor:
+            over = floor + PACE_TOLERANCE_PCT - left
+            low.append((label, f"{over:.0f} points over pace", None, _pace_back(reset, window, left)))
     if stale and not low:
         return None, "usage too old to apply a limit", None
     if not low:
         return (None, "usage unknown", None) if unknown else (False, "", None)
-    if len({floor for _, _, _, floor in low}) == 1:
-        reason = "limit: " + ", ".join(f"{label} left {left:.0f}%" for label, left, _, _ in low) + f" < {low[0][3]:.0f}%"
+    floors = [floor for _, _, floor, _ in low]
+    if len(set(floors)) == 1 and floors[0] is not None:
+        reason = "limit: " + ", ".join(f"{label} {text}" for label, text, _, _ in low) + f" < {floors[0]:.0f}%"
     else:
-        reason = "limit: " + ", ".join(f"{label} left {left:.0f}% < {floor:.0f}%" for label, left, _, floor in low)
-    resets = [reset for _, _, reset, _ in low if reset is not None]
-    return True, reason, max(resets) if len(resets) == len(low) and not unknown else None
+        reason = "limit: " + ", ".join(f"{label} {text}" + (f" < {floor:.0f}%" if floor is not None else "")
+                                       for label, text, floor, _ in low)
+    backs = [back for _, _, _, back in low if back is not None]
+    return True, reason, max(backs) if len(backs) == len(low) and not unknown else None
 
 
 def _sort_key(r: Ranked):

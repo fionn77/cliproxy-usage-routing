@@ -58,7 +58,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.20.0"
+	version              = "1.21.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -114,6 +114,9 @@ func fields(path string) []configField {
 			out = append(out,
 				configField{f.Switch, "boolean", f.Account + ": stop using this account when less than its limit is left in this window. It is turned back on after the reset; with no other account left, requests stop."},
 				configField{f.Pct, "integer", f.Account + ": limit, in % left (0-100)."})
+			if f.Pace != "" {
+				out = append(out, configField{f.Pace, "boolean", f.Account + ": keep to pace: stop using this account while it has used more than 5 points more of this window than the time gone by, and use it again as soon as time catches up."})
+			}
 		}
 	}
 	return append(out, configFields[1:]...)

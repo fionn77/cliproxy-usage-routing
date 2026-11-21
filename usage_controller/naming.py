@@ -72,7 +72,10 @@ def renamed_dashboard_values(values: dict, old: str, new: str) -> dict:
     """Dashboard fields to write after a rename: limit fields and orders under the new name."""
     out = {}
     for window in (None, *policy_mod.WINDOWS):
-        for before, after in zip(policy_mod.limit_fields(old, window), policy_mod.limit_fields(new, window)):
+        pairs = list(zip(policy_mod.limit_fields(old, window), policy_mod.limit_fields(new, window)))
+        if window:
+            pairs.append((policy_mod.pace_field(old, window), policy_mod.pace_field(new, window)))
+        for before, after in pairs:
             if before in values:
                 out[after] = values[before]
     for field, value in values.items():

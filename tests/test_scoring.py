@@ -181,6 +181,47 @@ class AccountLimit(unittest.TestCase):
         self.assertIsNone(over_limit(work, limit, policy(), NOW)[0])
 
 
+class PaceLimit(unittest.TestCase):
+    WEEK = 168 * H
+    PACE = {"weekly": {"enabled": False, "min_remaining_pct": 15, "pace": True}}
+
+    def test_up_to_five_points_over_pace_is_fine(self):
+        # Half the week gone (84 h left): even pace leaves 50%, so 45% is the floor.
+        self.assertFalse(over_limit(acct("work", 0, 2 * H, 55, 84 * H), self.PACE, policy(), NOW)[0])
+
+    def test_more_than_five_points_over_pace_stops_until_time_catches_up(self):
+        work = acct("work", 0, 2 * H, 60, 84 * H)              # 40% left, 10 points over pace
+        below, reason, until = over_limit(work, self.PACE, policy(), NOW)
+        self.assertTrue(below)
+        self.assertEqual(reason, "limit: week 10 points over pace")
+        # Back within pace once 45% of the week is left to run: 75.6 h before the reset.
+        self.assertEqual(until, NOW + 84 * H - 0.45 * self.WEEK)
+
+    def test_far_under_pace_can_be_used(self):
+        self.assertFalse(over_limit(acct("work", 0, 2 * H, 5, 30 * H), self.PACE, policy(), NOW)[0])
+
+    def test_five_hour_window_not_started_is_not_over_pace(self):
+        limit = {"five_hour": {"enabled": False, "min_remaining_pct": 15, "pace": True}}
+        fresh = Account("work", "claude", "work", usage=Usage(0, None, 0, NOW + 30 * H))
+        self.assertFalse(over_limit(fresh, limit, policy(), NOW)[0])
+        busy = acct("work", 40, 4 * H, 0, 30 * H)              # 1 h in: 20% even, 25% allowed
+        self.assertEqual(over_limit(busy, limit, policy(), NOW)[1], "limit: 5h 20 points over pace")
+
+    def test_fixed_floor_and_pace_together(self):
+        limit = {"weekly": {"enabled": True, "min_remaining_pct": 15, "pace": True}}
+        # Near the end of the week pace allows almost anything; the floor still holds.
+        below, reason, until = over_limit(acct("work", 0, 2 * H, 90, 3 * H), limit, policy(), NOW)
+        self.assertEqual((below, reason, until), (True, "limit: week left 10% < 15%", NOW + 3 * H))
+
+    def test_limit_for_counts_a_pace_switch(self):
+        from usage_controller import policy as policy_mod
+        p = policy()
+        p["limits"] = {"work": {"enabled": False, "min_remaining_pct": 15, **copy.deepcopy(self.PACE)}}
+        self.assertIsNotNone(policy_mod.limit_for(p, "work"))
+        p["limits"]["work"]["weekly"]["pace"] = False
+        self.assertIsNone(policy_mod.limit_for(p, "work"))
+
+
 class MissingData(unittest.TestCase):
     def test_holds_when_any_account_lacks_usage(self):
         work = acct("work", 47, 4 * H, 25, 15 * H)

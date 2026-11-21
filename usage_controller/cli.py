@@ -128,6 +128,8 @@ def name_new_accounts(api: Management | None = None) -> list[str]:
                 cfg = limit if window is None else limit[window]
                 switch, pct = policy_mod.limit_fields(alias, window)
                 fields.update({switch: cfg["enabled"], pct: cfg["min_remaining_pct"]})
+                if window:
+                    fields[policy_mod.pace_field(alias, window)] = cfg.get("pace", False)
         api.patch_plugin_config(policy_mod.PLUGIN_ID, fields)
         print(f"named new account(s): {', '.join(added)}")
         return added
@@ -468,7 +470,7 @@ def cmd_set(args, policy):
 
 
 def cmd_limit(args, policy):
-    """limit ACCOUNT on [PCT] | off | PCT"""
+    """limit ACCOUNT on [PCT] | off | PCT | pace | no-pace"""
     limits = policy["limits"]
     if args.account not in limits:
         raise ValueError(f"unknown account {args.account}; choose from {', '.join(limits)}")
@@ -477,10 +479,12 @@ def cmd_limit(args, policy):
     for word in args.setting:
         if word in ("on", "off"):
             changes["enabled"] = word == "on"
+        elif word in ("pace", "no-pace"):
+            changes["pace"] = word == "pace"
         elif word.isdigit() and 0 <= int(word) <= 100:
             changes["min_remaining_pct"] = int(word)
         else:
-            raise ValueError("usage: limit ACCOUNT [--window five_hour|weekly] on [PCT] | off | PCT")
+            raise ValueError("usage: limit ACCOUNT [--window five_hour|weekly] on [PCT] | off | PCT | pace | no-pace")
     if not changes:
         raise ValueError("usage: limit ACCOUNT on [PCT] | off | PCT")
     window = getattr(args, "window", None)
@@ -489,16 +493,18 @@ def cmd_limit(args, policy):
     values = {}
     # No --window preserves the old command's meaning: edit both windows.
     if window is None:
-        limit.update(changes)
+        shared = {k: v for k, v in changes.items() if k != "pace"}
+        limit.update(shared)
         switch, pct = policy_mod.limit_fields(args.account)
-        values.update({(switch if k == "enabled" else pct): v for k, v in changes.items()})
+        values.update({(switch if k == "enabled" else pct): v for k, v in shared.items()})
     for w in ([window] if window else policy_mod.WINDOWS):
         cfg = policy_mod.window_settings(limit, w)
         cfg.update(changes)
         if window or w in limit:
             limit[w] = cfg
         switch, pct = policy_mod.limit_fields(args.account, w)
-        values.update({(switch if k == "enabled" else pct): v for k, v in changes.items()})
+        names = {"enabled": switch, "min_remaining_pct": pct, "pace": policy_mod.pace_field(args.account, w)}
+        values.update({names[k]: v for k, v in changes.items()})
     Management().patch_plugin_config(policy_mod.PLUGIN_ID, values)
     policy_mod.save(policy)
     print(f"{args.account} limit: {status_page.limit_text(policy, args.account) or 'off'} (applies after settings save)")
@@ -633,7 +639,8 @@ def build_parser():
     for name in ("enable", "disable"):
         p = sub.add_parser(name, help=f"{name} an option: {', '.join(policy_mod.OPTIONS)}")
         p.add_argument("option", choices=list(policy_mod.OPTIONS))
-    p = sub.add_parser("limit", help="account limit: `limit claude-work on 15`, `limit claude-work off`")
+    p = sub.add_parser("limit", help="account limit: `limit claude-work on 15`, `limit claude-work off`, "
+                       "`limit claude-work --window weekly pace` (stop while more than 5 points over pace; `no-pace` ends it)")
     p.add_argument("account")
     p.add_argument("setting", nargs="+")
     p.add_argument("--window", choices=policy_mod.WINDOWS, help="edit just this window; omitted edits both")

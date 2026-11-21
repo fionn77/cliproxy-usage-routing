@@ -99,8 +99,8 @@ class DashboardFields(unittest.TestCase):
                                       "limit_claude_work_weekly": False,
                                       "limit_claude_work_five_hour_pct": 25})
         limit = p["limits"]["claude-work"]
-        self.assertEqual(policy_mod.window_settings(limit, "five_hour"), {"enabled": True, "min_remaining_pct": 25})
-        self.assertEqual(policy_mod.window_settings(limit, "weekly"), {"enabled": False, "min_remaining_pct": 17})
+        self.assertEqual(policy_mod.window_settings(limit, "five_hour"), {"enabled": True, "min_remaining_pct": 25, "pace": False})
+        self.assertEqual(policy_mod.window_settings(limit, "weekly"), {"enabled": False, "min_remaining_pct": 17, "pace": False})
         policy_mod.validate(p)
         limit["weekly"]["min_remaining_pct"] = 101
         with self.assertRaises(ValueError):
@@ -217,7 +217,7 @@ class LoadPolicy(unittest.TestCase):
         self.assertEqual(fake.patches, [("usage-routing", {"limit_claude_work_five_hour": True,
                                                           "limit_claude_work_five_hour_pct": 24})])
         self.assertEqual(policy_mod.window_settings(p["limits"]["claude-work"], "weekly"),
-                         {"enabled": True, "min_remaining_pct": 9})
+                         {"enabled": True, "min_remaining_pct": 9, "pace": False})
 
     def test_init_migrates_live_shared_limit_instead_of_file_defaults(self):
         fake = FakeMgmt({"limit_claude_work": True, "limit_claude_work_pct": 17})
@@ -262,10 +262,12 @@ class StatusPage(unittest.TestCase):
                          ["controller", "expiring_weekly_first", "five_hour_headroom", "anti_flapping", "session_hold", "reset_overrides",
                           "reset_watch", "reset_watch_spend_reserve"])
         self.assertEqual(work["five_limit"], {"field": "limit_claude_work_five_hour",
-                         "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15})
+                         "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15,
+                          "pace_field": "limit_claude_work_five_hour_pace", "pace": False})
         self.assertEqual(work["week_limit"]["field"], "limit_claude_work_weekly")
         self.assertIn({"account": "claude-work (weekly)", "switch": "limit_claude_work_weekly",
-                       "pct": "limit_claude_work_weekly_pct"}, data["limit_fields"])
+                       "pct": "limit_claude_work_weekly_pct",
+                       "pace": "limit_claude_work_weekly_pace"}, data["limit_fields"])
 
     def test_scrub_hides_file_names_and_addresses(self):
         names = {"claude-work@example.com.json": "claude-work"}

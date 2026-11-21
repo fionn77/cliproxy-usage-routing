@@ -107,8 +107,8 @@ func TestScriptMatchesCSPAndEditorsRender(t *testing.T) {
 	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
 		Options: []option{{Field: "anti_flapping", Label: "Anti-flapping", On: true}},
 		Providers: []provider{{Name: "claude", Accounts: []account{{Account: "claude-work", Enabled: true,
-			FiveLimit: limitControl{"limit_claude_work_five_hour", "limit_claude_work_five_hour_pct", true, 15},
-			WeekLimit: limitControl{"limit_claude_work_weekly", "limit_claude_work_weekly_pct", false, 27}}}}}})
+			FiveLimit: limitControl{"limit_claude_work_five_hour", "limit_claude_work_five_hour_pct", true, 15, "limit_claude_work_five_hour_pace", true},
+			WeekLimit: limitControl{"limit_claude_work_weekly", "limit_claude_work_weekly_pct", false, 27, "limit_claude_work_weekly_pace", false}}}}}})
 	out := string(render(loadStatus(path, now)))
 	start := strings.Index(out, "<script>") + len("<script>")
 	end := strings.Index(out, "</script>")
@@ -116,7 +116,9 @@ func TestScriptMatchesCSPAndEditorsRender(t *testing.T) {
 		t.Fatalf("rendered script differs from pageScript, so the CSP hash would not match; page starts with %q", out[:min(len(out), 500)])
 	}
 	for _, want := range []string{`data-switch="limit_claude_work_five_hour"`, `data-pct="limit_claude_work_five_hour_pct"`,
-		`value="15"`, " checked", `data-field="anti_flapping"`, `aria-pressed="true"`} {
+		`value="15"`, " checked", `data-field="anti_flapping"`, `aria-pressed="true"`,
+		`data-pace="limit_claude_work_five_hour_pace" data-saved-pace="true"`, ">Keep to pace<",
+		`data-saved-pace="false"`, ">Off · keep to pace<"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q", want)
 		}
@@ -174,11 +176,12 @@ func TestRegisterDeclaresFieldsAndPage(t *testing.T) {
 }
 
 func TestLimitFieldsFollowTheController(t *testing.T) {
-	path := writeStatus(t, status{LimitFields: []limitField{{"claude-work", "limit_claude_work", "limit_claude_work_pct"}}})
+	path := writeStatus(t, status{LimitFields: []limitField{{"claude-work", "limit_claude_work", "limit_claude_work_pct", "limit_claude_work_pace"}}})
 	got := fields(path)
-	if len(got) != len(configFields)+2 || got[0].Name != "controller" ||
+	if len(got) != len(configFields)+3 || got[0].Name != "controller" ||
 		got[1].Name != "limit_claude_work" || got[1].Type != "boolean" ||
-		got[2].Name != "limit_claude_work_pct" || got[2].Type != "integer" {
+		got[2].Name != "limit_claude_work_pct" || got[2].Type != "integer" ||
+		got[3].Name != "limit_claude_work_pace" || got[3].Type != "boolean" {
 		t.Fatalf("unexpected fields: %+v", got)
 	}
 	if len(fields(filepath.Join(t.TempDir(), "missing.json"))) != len(configFields) {

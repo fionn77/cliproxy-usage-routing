@@ -78,12 +78,12 @@ def pace(used, reset: str | None, seconds: int, now: datetime) -> dict:
     if used == 100:
         return {"state": "exhausted", "label": "Limit reached: no allowance left until this window resets",
                 "time_left": round(time_left, 1)}
-    gap = used - elapsed
-    state = "ahead" if gap > 5 else "under" if gap < -5 else "on"
+    gap, tolerance = used - elapsed, policy_mod.PACE_TOLERANCE_PCT
+    state = "ahead" if gap > tolerance else "under" if gap < -tolerance else "on"
     label = {"ahead": "Over pace", "under": "Under pace", "on": "On pace"}[state]
     label += f": {used:.1f}% used, {elapsed:.1f}% of the window elapsed"
     if state == "on":
-        label += " (within 5 percentage points)"
+        label += f" (within {tolerance} percentage points)"
     return {"state": state, "label": label, "time_left": round(time_left, 1)}
 
 
@@ -190,7 +190,8 @@ def limit_fields(policy: dict) -> list[dict]:
         for window in policy_mod.WINDOWS:
             switch, pct = policy_mod.limit_fields(alias, window)
             label = "5-hour" if window == "five_hour" else "weekly"
-            out.append({"account": f"{alias} ({label})", "switch": switch, "pct": pct})
+            out.append({"account": f"{alias} ({label})", "switch": switch, "pct": pct,
+                        "pace": policy_mod.pace_field(alias, window)})
     return out
 
 
@@ -198,19 +199,22 @@ def limit_controls(policy: dict, alias: str, window: str) -> dict:
     """Independent inline editor for a single window."""
     limit = policy.get("limits", {}).get(alias)
     if not limit:
-        return {"field": "", "pct_field": "", "on": False, "value": 15}
+        return {"field": "", "pct_field": "", "on": False, "value": 15, "pace_field": "", "pace": False}
     switch, pct = policy_mod.limit_fields(alias, window)
     cfg = policy_mod.window_settings(limit, window)
-    return {"field": switch, "pct_field": pct, "on": cfg["enabled"], "value": cfg["min_remaining_pct"]}
+    return {"field": switch, "pct_field": pct, "on": cfg["enabled"], "value": cfg["min_remaining_pct"],
+            "pace_field": policy_mod.pace_field(alias, window), "pace": cfg["pace"]}
 
 
 def limit_text(policy: dict, alias: str) -> str:
     limit = policy_mod.limit_for(policy, alias)
     if not limit:
         return ""
-    return " · ".join(f"{label} {cfg['min_remaining_pct']}%" if cfg["enabled"] else f"{label} off"
-                      for w, label in (("five_hour", "5h"), ("weekly", "week"))
-                      for cfg in [policy_mod.window_settings(limit, w)])
+    def text(cfg, label):
+        parts = ([f"{cfg['min_remaining_pct']}%"] if cfg["enabled"] else []) + (["pace"] if cfg["pace"] else [])
+        return f"{label} {' + '.join(parts) or 'off'}"
+    return " · ".join(text(policy_mod.window_settings(limit, w), label)
+                      for w, label in (("five_hour", "5h"), ("weekly", "week")))
 
 
 def display_name(row: dict) -> str:
@@ -513,7 +517,8 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
         "config_json": json.dumps(policy_mod.dashboard_values(policy), separators=(",", ":")),
         "pending_limit_fields": json.dumps([field for alias in report.get("pending_limits", [])
                                             for window in policy_mod.WINDOWS
-                                            for field in policy_mod.limit_fields(alias, window)]),
+                                            for field in (*policy_mod.limit_fields(alias, window),
+                                                          policy_mod.pace_field(alias, window))]),
         "settings_source": settings_source,
         "options": options(policy, report.get("session_hold")),
         "limit_fields": limit_fields(policy),

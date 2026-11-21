@@ -77,7 +77,9 @@ DEFAULTS = {
     },
     # Legacy shared limits seed independent five_hour / weekly settings.
     # A window can override enabled and min_remaining_pct; the controller
-    # stops the account when any enabled window crosses its own floor.
+    # stops the account when any enabled window crosses its own floor. A
+    # window's `pace` switch also stops it while it is more than
+    # PACE_TOLERANCE_PCT points over an even pace (used vs. time elapsed).
     "limits": {},
     # Reset overrides: {"account", "window": five_hour|weekly, "resets_at", "note"}.
     "overrides": [],
@@ -142,13 +144,17 @@ DASHBOARD_LIMITS = {"pct": (0, 100), "minutes": (0, 1440),
 
 
 WINDOWS = ("five_hour", "weekly")
+WINDOW_SECONDS = {"five_hour": 5 * 3600, "weekly": 7 * 24 * 3600}
+# How far over an even pace an account may be (percentage points of the
+# window): the page's pace marks and the `pace` limit use the same figure.
+PACE_TOLERANCE_PCT = 5
 
 
 def window_settings(limit: dict | None, window: str) -> dict:
     """Effective window settings; old shared limits remain the fallback."""
     limit = limit or {}
     base = {"enabled": limit.get("enabled", False),
-            "min_remaining_pct": limit.get("min_remaining_pct", 15)}
+            "min_remaining_pct": limit.get("min_remaining_pct", 15), "pace": False}
     return {**base, **limit.get(window, {})}
 
 
@@ -158,6 +164,11 @@ def limit_fields(alias: str, window: str | None = None) -> tuple[str, str]:
     if window:
         slug += "_" + window
     return slug, slug + "_pct"
+
+
+def pace_field(alias: str, window: str) -> str:
+    """Dashboard field name for one window's keep-to-pace switch."""
+    return limit_fields(alias, window)[0] + "_pace"
 
 
 def dashboard_fields(policy: dict) -> dict:
@@ -171,13 +182,15 @@ def dashboard_fields(policy: dict) -> dict:
             switch, pct = limit_fields(alias, window)
             fields[switch] = ("limits", alias, window, "enabled")
             fields[pct] = ("limits", alias, window, "min_remaining_pct")
+            fields[pace_field(alias, window)] = ("limits", alias, window, "pace")
     return fields
 
 
 def limit_for(policy: dict, alias: str) -> dict | None:
     """The account limit when either window is switched on, else None."""
     limit = policy.get("limits", {}).get(alias) if alias else None
-    return limit if limit and any(window_settings(limit, w)["enabled"] for w in WINDOWS) else None
+    return limit if limit and any(window_settings(limit, w)["enabled"] or window_settings(limit, w)["pace"]
+                                  for w in WINDOWS) else None
 
 
 def _node(policy: dict, path: tuple) -> tuple[dict, str]:
@@ -385,6 +398,8 @@ def validate(policy: dict) -> None:
             cfg = window_settings(limit, window)
             if not isinstance(cfg["enabled"], bool):
                 raise ValueError(f"limits.{alias}.{window}.enabled must be true or false")
+            if not isinstance(cfg["pace"], bool):
+                raise ValueError(f"limits.{alias}.{window}.pace must be true or false")
             pct = cfg["min_remaining_pct"]
             if isinstance(pct, bool) or not isinstance(pct, int) or not 0 <= pct <= 100:
                 raise ValueError(f"limits.{alias}.{window}.min_remaining_pct must be a whole number 0-100")
