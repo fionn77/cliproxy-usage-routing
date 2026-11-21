@@ -232,8 +232,11 @@ but switches to another `ok` account when following the order would let that
 account's weekly allowance expire unused. It switches when the forecast leaves
 at least `waste_pct` (3) % of the week unused, and stays until under `keep_pct`
 (1) %. The account whose week ends soonest goes first. The page summary then
-reads "your order, but X first: about N% of its weekly allowance would expire
-unused Thu 18:00".
+reads "New conversations start on X · until about Mon 01:00, then Y. Otherwise
+about N% of X's weekly allowance would expire unused Thu 18:00": the planner
+plays X first forward hour by hour to when the forecast would leave it under
+`keep_pct`, i.e. when your order takes over again. With so little use that X
+never gets through it, it reads "until its week ends Thu 18:00".
 
 The switch waits while an `ok` account with allowance left has a week ending
 before X's: that allowance would be lost first. The planner then compares

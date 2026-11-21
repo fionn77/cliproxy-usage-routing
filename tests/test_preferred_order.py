@@ -38,8 +38,16 @@ class PreferredOrder(unittest.TestCase):
     def test_light_use_moves_to_the_account_that_would_waste(self):
         d = decide("claude", accounts(), policy(), {}, NOW, flat(0.5))
         self.assertEqual(d.preferred, "john")
-        self.assertIn("john first", d.reason)
         self.assertIn("would expire unused", d.reason)
+        # So little use that John never gets through it: first until its week ends.
+        self.assertIn("until its week ends Thu", d.reason)
+
+    def test_says_when_the_rescue_account_gives_way(self):
+        # 0.8%/h: Gmail alone cannot reach John's 29% in time, so John goes
+        # first until the rest of it is forecast to be used, then Gmail.
+        d = decide("claude", accounts(), policy(), {}, NOW, flat(0.8))
+        self.assertEqual(d.preferred, "john")
+        self.assertRegex(d.reason, r"^until about \w{3} \d\d:00, then gmail\. Otherwise about \d+% of john's")
 
     def test_heavy_use_keeps_your_order(self):
         # Everything gets used anyway: no reason to leave Gmail.
@@ -74,7 +82,7 @@ class PreferredOrder(unittest.TestCase):
         after = [acct("gmail", 0, 5 * H, 0, 168 * H), acct("john", 0, 5 * H, 10, 132 * H)]
         d = decide("claude", after, policy(), {"preferred": "gmail"}, NOW, flat(1.1))
         self.assertEqual(d.preferred, "john")
-        self.assertIn("john first:", d.reason)
+        self.assertIn("until about", d.reason)
 
     def test_waiting_works_for_any_number_of_accounts_and_names(self):
         # Three accounts with other names. Once work's week refills it would
@@ -115,6 +123,18 @@ class Planner(unittest.TestCase):
         # 10%/h of demand, but a 5-hour window holds only 11% of the week.
         left = planner.waste(self.ranked(100, 24 * H), flat(10.0), 0, NOW)["a"]
         self.assertGreater(left, 40)
+
+
+    def test_handback_is_the_hour_the_rescue_ends(self):
+        from usage_controller.scoring import classify
+        p = policy()
+        gmail, john = (classify(a, p, NOW) for a in accounts())
+        f = flat(0.8)
+        back = planner.handback([gmail, john], f, 30, NOW, "john", 1)
+        self.assertIsNotNone(back)
+        self.assertTrue(NOW < back < john.week_reset)
+        self.assertGreaterEqual(planner.waste([gmail, john], f, 30, NOW)["john"], 1)
+        self.assertIsNone(planner.handback([gmail, john], flat(0.1), 30, NOW, "john", 1))
 
 
 class History(unittest.TestCase):

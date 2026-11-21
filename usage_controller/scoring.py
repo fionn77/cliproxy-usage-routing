@@ -309,8 +309,15 @@ def _preferred(ranked: list, chosen, why: str, five: list, week: list, policy: d
             return chosen, (f"{why}; {pick.account.alias or name} first from {then:%a %H:%M}, when "
                             f"{last.account.alias or last.account.name}'s week resets")
     at = pick.week_reset.astimezone(localtime.LOCAL)
-    return pick, (f"your order, but {pick.account.alias or pick.account.name} first: about "
-                  f"{unused[pick.account.name]:.0f}% of its weekly allowance would expire unused {at:%a %H:%M}")
+    name = pick.account.alias or pick.account.name
+    back = planner.handback(order, forecast, headroom, now, pick.account.name, cfg["keep_pct"])
+    if back is None:
+        until = f"until its week ends {at:%a %H:%M}"
+    else:
+        back = (back + timedelta(minutes=30)).astimezone(localtime.LOCAL).replace(minute=0, second=0, microsecond=0)
+        until = f"until about {back:%a %H:%M}, then {chosen.account.alias or chosen.account.name}"
+    return pick, (f"{until}. Otherwise about {unused[pick.account.name]:.0f}% of {name}'s weekly "
+                  f"allowance would expire unused {at:%a %H:%M}")
 
 
 def _assign_priorities(order: list, policy: dict) -> None:
