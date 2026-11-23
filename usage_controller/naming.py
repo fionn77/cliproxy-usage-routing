@@ -74,7 +74,8 @@ def renamed_dashboard_values(values: dict, old: str, new: str) -> dict:
     for window in (None, *policy_mod.WINDOWS):
         pairs = list(zip(policy_mod.limit_fields(old, window), policy_mod.limit_fields(new, window)))
         if window:
-            pairs.append((policy_mod.pace_field(old, window), policy_mod.pace_field(new, window)))
+            pairs += [(name(old, window), name(new, window))
+                      for name in (policy_mod.pace_field, policy_mod.pace_pct_field, policy_mod.until_field)]
         for before, after in pairs:
             if before in values:
                 out[after] = values[before]

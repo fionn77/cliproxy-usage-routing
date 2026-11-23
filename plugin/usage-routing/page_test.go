@@ -107,8 +107,10 @@ func TestScriptMatchesCSPAndEditorsRender(t *testing.T) {
 	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
 		Options: []option{{Field: "anti_flapping", Label: "Anti-flapping", On: true}},
 		Providers: []provider{{Name: "claude", Accounts: []account{{Account: "claude-work", Enabled: true,
-			FiveLimit: limitControl{"limit_claude_work_five_hour", "limit_claude_work_five_hour_pct", true, 15, "limit_claude_work_five_hour_pace", true},
-			WeekLimit: limitControl{"limit_claude_work_weekly", "limit_claude_work_weekly_pct", false, 27, "limit_claude_work_weekly_pace", false}}}}}})
+			FiveLimit: limitControl{"limit_claude_work_five_hour", "limit_claude_work_five_hour_pct", true, 15, "limit_claude_work_five_hour_pace", true,
+				"limit_claude_work_five_hour_pace_pct", 8, "limit_claude_work_five_hour_pace_until", "", ""},
+			WeekLimit: limitControl{"limit_claude_work_weekly", "limit_claude_work_weekly_pct", false, 27, "limit_claude_work_weekly_pace", false,
+				"limit_claude_work_weekly_pace_pct", 5, "limit_claude_work_weekly_pace_until", "2026-10-16T07:00+00:00", "Fri 07:00"}}}}}})
 	out := string(render(loadStatus(path, now)))
 	start := strings.Index(out, "<script>") + len("<script>")
 	end := strings.Index(out, "</script>")
@@ -118,7 +120,11 @@ func TestScriptMatchesCSPAndEditorsRender(t *testing.T) {
 	for _, want := range []string{`data-switch="limit_claude_work_five_hour"`, `data-pct="limit_claude_work_five_hour_pct"`,
 		`value="15"`, " checked", `data-field="anti_flapping"`, `aria-pressed="true"`,
 		`data-pace="limit_claude_work_five_hour_pace" data-saved-pace="true"`, ">Keep to pace<",
-		`data-saved-pace="false"`, ">Off · keep to pace<"} {
+		`data-saved-pace="false"`, ">Off · keep to pace<",
+		`data-pace-pct="limit_claude_work_five_hour_pace_pct" data-saved-pace-pct="8"`, `class="pace-pts" min="0" max="100" step="1" value="8"`,
+		`data-until="limit_claude_work_weekly_pace_until" data-saved-until="2026-10-16T07:00&#43;00:00"`,
+		">Spend freely until<", `value="07:00"`, "then on pace · Fri 07:00",
+		`data-saved-until=""`, ">Off · spend freely until a time<"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q", want)
 		}
@@ -176,9 +182,11 @@ func TestRegisterDeclaresFieldsAndPage(t *testing.T) {
 }
 
 func TestLimitFieldsFollowTheController(t *testing.T) {
-	path := writeStatus(t, status{LimitFields: []limitField{{"claude-work", "limit_claude_work", "limit_claude_work_pct", "limit_claude_work_pace"}}})
+	path := writeStatus(t, status{LimitFields: []limitField{{"claude-work", "limit_claude_work", "limit_claude_work_pct", "limit_claude_work_pace", "limit_claude_work_pace_pct", "limit_claude_work_pace_until"}}})
 	got := fields(path)
-	if len(got) != len(configFields)+3 || got[0].Name != "controller" ||
+	if len(got) != len(configFields)+5 || got[0].Name != "controller" ||
+		got[4].Name != "limit_claude_work_pace_pct" || got[4].Type != "integer" ||
+		got[5].Name != "limit_claude_work_pace_until" || got[5].Type != "string" ||
 		got[1].Name != "limit_claude_work" || got[1].Type != "boolean" ||
 		got[2].Name != "limit_claude_work_pct" || got[2].Type != "integer" ||
 		got[3].Name != "limit_claude_work_pace" || got[3].Type != "boolean" {

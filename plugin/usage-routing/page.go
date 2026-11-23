@@ -67,6 +67,8 @@ type limitField struct {
 	Switch  string `json:"switch"`
 	Pct     string `json:"pct"`
 	Pace    string `json:"pace"`
+	PacePct string `json:"pace_pct"`
+	Until   string `json:"until"`
 }
 
 type provider struct {
@@ -195,8 +197,13 @@ type limitControl struct {
 	PctField  string `json:"pct_field"`
 	On        bool   `json:"on"`
 	Value     int    `json:"value"`
-	PaceField string `json:"pace_field"`
-	Pace      bool   `json:"pace"`
+	PaceField  string `json:"pace_field"`
+	Pace       bool   `json:"pace"`
+	PacePctFld string `json:"pace_pct_field"`
+	PacePct    int    `json:"pace_pct"`
+	UntilField string `json:"until_field"`
+	Until      string `json:"until"`
+	UntilText  string `json:"until_text"`
 }
 
 type view struct {
@@ -388,7 +395,7 @@ return f.map(function(k){
 if((m=/^order_mode_(.+)$/.exec(k))){return cap(m[1])+' order: '+cap(String(values[k]));}
 if((m=/^first_choice_(.+)$/.exec(k))){return cap(m[1])+' 5-hour order';}
 if((m=/^weekly_choice_(.+)$/.exec(k))){return cap(m[1])+' weekly order';}
-if((m=/^limit_(.+?)_(five_hour|weekly)(_pct|_pace)?$/.exec(k))){return m[1].replace(/_/g,'-')+' '+(m[2]==='five_hour'?'5-hour':'weekly')+(m[3]==='_pace'?' pace':' limit');}
+if((m=/^limit_(.+?)_(five_hour|weekly)(_pct|_pace|_pace_pct|_pace_until)?$/.exec(k))){return m[1].replace(/_/g,'-')+' '+(m[2]==='five_hour'?'5-hour':'weekly')+({_pace:' pace',_pace_pct:' pace points',_pace_until:' spend until'}[m[3]]||' limit');}
 return NAMES[k]||cap(k.replace(/_/g,' '));}).filter(function(t,i,a){return a.indexOf(t)===i;}).join(', ');}
 function showEdits(){var u=edits.undo[edits.undo.length-1],r=edits.redo[edits.redo.length-1];
 undoBtn.disabled=!u;redoBtn.disabled=!r;undoBtn.title=u?'Undo: '+u.label+' (Ctrl+Z)':'Nothing to undo';redoBtn.title=r?'Redo: '+r.label+' (Ctrl+Shift+Z)':'Nothing to redo';
@@ -523,23 +530,31 @@ save(v,function(){nums.forEach(function(n){n.dataset.saved=n.value;});sync();});
 wired.set(f,sync);nums.forEach(function(n){n.addEventListener('input',sync);});sync();
 f.addEventListener('submit',function(e){e.preventDefault();submit();});
 reset.addEventListener('click',function(){nums.forEach(function(n){n.value=n.dataset.default;});sync();submit();});});
-document.querySelectorAll('form.limit').forEach(function(f){var meter=f.closest('.meter'),cb=f.querySelector('input.limit-on'),pc=f.querySelector('input.pace-on'),num=f.querySelector('input[type=number]'),btn=f.querySelector('button');
+document.querySelectorAll('form.limit').forEach(function(f){var meter=f.closest('.meter'),cb=f.querySelector('input.limit-on'),pc=f.querySelector('input.pace-on'),uc=f.querySelector('input.until-on'),ut=f.querySelector('input.until-time'),pp=f.querySelector('input.pace-pts'),num=f.querySelector('input.limit-pct'),btn=f.querySelector('button');
 var ranges=meter.querySelectorAll('input[type=range]'),marks=meter.querySelectorAll('.mark'),reserve=meter.querySelector('.reserve');
-cb.disabled=false;num.disabled=false;btn.disabled=false;if(pc){pc.disabled=false;}
+cb.disabled=false;num.disabled=false;btn.disabled=false;if(pc){pc.disabled=false;}if(pp){pp.disabled=false;}if(uc){uc.disabled=false;ut.disabled=false;}
 if(wired.has(f)){wired.get(f)();return;}
+function hm(iso){var d=new Date(iso);return isNaN(d)?'':('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);}
+function nextAt(t){var p=t.split(':'),d=new Date();d.setHours(Number(p[0]),Number(p[1]),0,0);if(d<=new Date()){d.setDate(d.getDate()+1);}return d.toISOString();}
+function untilDirty(){if(!uc){return false;}var s=f.dataset.savedUntil;return uc.checked!==(s!=='')||(uc.checked&&ut.value!==hm(s));}
+if(uc&&f.dataset.savedUntil){ut.value=hm(f.dataset.savedUntil);}
 function sync(){var n=Number(num.value),valid=num.value!==''&&Number.isInteger(n)&&n>=0&&n<=100;
-var dirty=String(cb.checked)!==f.dataset.savedOn||num.value!==f.dataset.savedValue||(pc&&String(pc.checked)!==f.dataset.savedPace);f.dataset.dirty=String(dirty);btn.hidden=!dirty;
+var dirty=String(cb.checked)!==f.dataset.savedOn||num.value!==f.dataset.savedValue||(pc&&String(pc.checked)!==f.dataset.savedPace)||(pp&&pp.value!==f.dataset.savedPacePct)||untilDirty();f.dataset.dirty=String(dirty);btn.hidden=!dirty;
 ranges.forEach(function(r){r.hidden=!cb.checked;r.disabled=!cb.checked;r.setAttribute('aria-valuetext',n+'% left, window limit');if(valid){r.value=n;}});
 marks.forEach(function(m){m.hidden=!cb.checked;if(valid){m.style.left=n+'%';}});
 if(reserve){reserve.hidden=!cb.checked;if(valid){reserve.style.width=Math.max(0,Math.min(Number(meter.querySelector('.track').dataset.w),n))+'%';}}
 f.querySelector('.limit-state').textContent=cb.checked?'Stop below':'Off · stop below';
-if(pc){f.querySelector('.pace-state').textContent=pc.checked?'Keep to pace':'Off · keep to pace';}}
-cb.addEventListener('change',sync);num.addEventListener('input',sync);if(pc){pc.addEventListener('change',sync);}
+if(pc){f.querySelector('.pace-state').textContent=pc.checked?'Keep to pace':'Off · keep to pace';}
+if(uc){if(uc.checked&&!ut.value){ut.value='07:00';}ut.hidden=!uc.checked;f.querySelector('.until-state').textContent=uc.checked?'Spend freely until':'Off · spend freely until a time';
+f.querySelector('.until-note').hidden=!uc.checked;}}
+cb.addEventListener('change',sync);num.addEventListener('input',sync);if(pc){pc.addEventListener('change',sync);}if(pp){pp.addEventListener('input',sync);}if(uc){uc.addEventListener('change',sync);ut.addEventListener('input',sync);}
 ranges.forEach(function(r){r.addEventListener('input',function(){num.value=r.value;sync();});});
 f.addEventListener('submit',function(e){e.preventDefault();var n=Number(num.value);
 if(num.value===''||!Number.isInteger(n)||n<0||n>100){say('A limit is a whole number from 0 to 100.',true);return;}
 var on=cb.checked,v={};v[f.dataset.switch]=on;v[f.dataset.pct]=n;if(pc){v[f.dataset.pace]=pc.checked;}
-save(v,function(){f.dataset.savedOn=String(on);f.dataset.savedValue=String(n);if(pc){f.dataset.savedPace=String(pc.checked);}sync();});});wired.set(f,sync);sync();});
+if(pp){var q=Number(pp.value);if(pp.value===''||!Number.isInteger(q)||q<0||q>100){say('Pace points are a whole number from 0 to 100.',true);return;}v[f.dataset.pacePct]=q;}
+if(uc){if(uc.checked&&!/^\d\d:\d\d$/.test(ut.value)){say('Pick the time to spend freely until.',true);return;}v[f.dataset.until]=uc.checked?nextAt(ut.value):'';}
+save(v,function(){f.dataset.savedOn=String(on);f.dataset.savedValue=String(n);if(pc){f.dataset.savedPace=String(pc.checked);}if(pp){f.dataset.savedPacePct=pp.value;}if(uc){f.dataset.savedUntil=v[f.dataset.until];}sync();});});wired.set(f,sync);sync();});
 }
 localize(document);wireEditors();schedule();setInterval(function(){localize(document);},20000);
 })();`
@@ -560,6 +575,13 @@ var pageCSP = func() string {
 var page = template.Must(template.New("page").Funcs(template.FuncMap{
 	"width": width, "dict": dict, "join": join, "gap": gap, "reserve": reserve, "inc": inc, "siteCount": siteCount,
 	"paceTolerance": func() int { return paceTolerance },
+	// clock takes the HH:MM from "Mon 07:00" for a time input's first value.
+	"clock": func(s string) string {
+		if i := strings.LastIndex(s, " "); i >= 0 {
+			return s[i+1:]
+		}
+		return s
+	},
 }).Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -729,8 +751,12 @@ form.limit input[type=number],.keyform input{width:56px;padding:3px 6px;border:1
 .keyform input{width:260px}
 form.limit button,.keyform button{padding:3px 12px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
 form.limit :disabled{cursor:default;opacity:.7}
-form.limit .pace-limit{flex-basis:100%}
+form.limit .pace-limit{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:5px}
 form.limit .pace-limit small{color:var(--muted)}
+form.limit input[type=number].pace-pts{width:44px}
+form.limit .until-limit{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+form.limit .until-limit small{color:var(--muted)}
+form.limit input[type=time]{padding:2px 6px;border:1px solid var(--control-border);border-radius:6px;background:var(--control);color:var(--ink);font:inherit;font-variant-numeric:tabular-nums}
 @media(max-width:480px){body{padding:16px}.head{align-items:flex-start;flex-wrap:wrap}.settings-hint{display:block;margin:4px 0 0 14px}}
 .msg{border:1px solid var(--line);border-left:3px solid var(--accent);background:var(--card);border-radius:8px;padding:8px 12px;margin:0 0 12px}
 .msg.bad{border-left-color:var(--critical)}
@@ -796,7 +822,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{define "meter"}}<div class="meter" data-key="{{.Label}}"><div class="row"><span>{{.Label}}</span><span class="balance"><span class="val">{{if ge .W 0}}{{.W}}% <small>left</small>{{else}}<small>No data</small>{{end}}</span>{{template "pace" .Pace}}</span></div>
 <div class="track" data-label="{{.Label}}" data-w="{{.W}}"{{if .Pace.TimeLeft}} data-t="{{width .Pace.TimeLeft}}"{{end}}{{if .Limit.Field}}{{if .Limit.On}} data-limit="{{.Limit.Value}}"{{end}}{{else if ge .L 0}} data-limit="{{.L}}"{{end}}><div class="fills"><div class="bar" role="meter" aria-label="{{.Label}} left" aria-valuemin="0" aria-valuemax="100"{{if ge .W 0}} aria-valuenow="{{.W}}"{{end}} style="width:{{if ge .W 0}}{{.W}}{{else}}0{{end}}%"></div>{{if .Limit.Field}}<div class="reserve" style="width:{{reserve .W .Limit.Value}}%"{{if not .Limit.On}} hidden{{end}}></div>{{end}}{{with gap .W .Pace}}<div class="gap{{if .Over}} over{{end}}" style="left:{{.From}}%;width:{{.Size}}%" aria-label="{{.Title}}"></div>{{end}}</div>{{if .Limit.Field}}<div class="mark" style="left:{{.Limit.Value}}%"{{if not .Limit.On}} hidden{{end}} aria-hidden="true"></div><input class="limit-slider" type="range" min="0" max="100" step="1" value="{{.Limit.Value}}" aria-label="{{.Label}} limit for {{.Account}}, percent left"{{if not .Limit.On}} hidden{{end}} disabled>{{else if ge .L 0}}<div class="mark" style="left:{{.L}}%" title="limit {{.L}}%" aria-hidden="true"></div>{{end}}</div>
 <div class="when">{{if .At}}resets {{template "time" (dict "ISO" .ISO "F" "day" "Text" .At)}}{{if .In}} · {{.In}}{{end}}{{else}}reset time unknown{{end}}</div>
-{{if .Limit.Field}}<form class="limit" data-switch="{{.Limit.Field}}" data-pct="{{.Limit.PctField}}" data-saved-on="{{.Limit.On}}" data-saved-value="{{.Limit.Value}}"{{if .Limit.PaceField}} data-pace="{{.Limit.PaceField}}" data-saved-pace="{{.Limit.Pace}}"{{end}}><label><input type="checkbox" class="limit-on"{{if .Limit.On}} checked{{end}} disabled role="switch" aria-label="Enable {{.Label}} limit for {{.Account}}"><span class="limit-state">{{if .Limit.On}}Stop below{{else}}Off · stop below{{end}}</span></label><input type="number" min="0" max="100" step="1" value="{{.Limit.Value}}" disabled aria-label="{{.Label}} limit for {{.Account}}, percent left"> % left{{if .Limit.PaceField}}<label class="pace-limit" title="Switches {{.Account}} off while it is more than {{paceTolerance}} points over an even pace in this window (more used than time gone by), and back on as soon as time catches up."><input type="checkbox" class="pace-on"{{if .Limit.Pace}} checked{{end}} disabled role="switch" aria-label="Keep {{.Account}} to pace in {{.Label}}"><span class="pace-state">{{if .Limit.Pace}}Keep to pace{{else}}Off · keep to pace{{end}}</span> <small>at most {{paceTolerance}} points over</small></label>{{end}} <button type="submit" hidden disabled>Save</button></form>{{end}}
+{{if .Limit.Field}}<form class="limit" data-switch="{{.Limit.Field}}" data-pct="{{.Limit.PctField}}" data-saved-on="{{.Limit.On}}" data-saved-value="{{.Limit.Value}}"{{if .Limit.PaceField}} data-pace="{{.Limit.PaceField}}" data-saved-pace="{{.Limit.Pace}}"{{end}}{{if .Limit.PacePctFld}} data-pace-pct="{{.Limit.PacePctFld}}" data-saved-pace-pct="{{.Limit.PacePct}}"{{end}}{{if .Limit.UntilField}} data-until="{{.Limit.UntilField}}" data-saved-until="{{.Limit.Until}}"{{end}}><label><input type="checkbox" class="limit-on"{{if .Limit.On}} checked{{end}} disabled role="switch" aria-label="Enable {{.Label}} limit for {{.Account}}"><span class="limit-state">{{if .Limit.On}}Stop below{{else}}Off · stop below{{end}}</span></label><input type="number" class="limit-pct" min="0" max="100" step="1" value="{{.Limit.Value}}" disabled aria-label="{{.Label}} limit for {{.Account}}, percent left"> % left{{if .Limit.PaceField}}<span class="pace-limit" title="Switches {{.Account}} off while it is more than this many points over an even pace in this window (more used than time gone by), and back on as soon as time catches up. Spend freely until uses the same points."><label><input type="checkbox" class="pace-on"{{if .Limit.Pace}} checked{{end}} disabled role="switch" aria-label="Keep {{.Account}} to pace in {{.Label}}"><span class="pace-state">{{if .Limit.Pace}}Keep to pace{{else}}Off · keep to pace{{end}}</span></label> <small>within</small>{{if .Limit.PacePctFld}}<input type="number" class="pace-pts" min="0" max="100" step="1" value="{{.Limit.PacePct}}" disabled aria-label="Points over even pace allowed for {{.Account}} in {{.Label}}">{{else}}<small>{{paceTolerance}}</small>{{end}}<small>pts</small></span>{{end}}{{if .Limit.UntilField}}<span class="until-limit" title="Lets {{.Account}} use as much as it likes until this time, as long as it is within its pace points of an even pace in this window when the time comes. Afterwards Keep to pace applies as set."><label><input type="checkbox" class="until-on"{{if .Limit.Until}} checked{{end}} disabled role="switch" aria-label="Let {{.Account}} spend freely in {{.Label}} until a time"><span class="until-state">{{if .Limit.Until}}Spend freely until{{else}}Off · spend freely until a time{{end}}</span></label> <input type="time" class="until-time" step="60"{{if .Limit.Until}} value="{{.Limit.UntilText | clock}}"{{else}} hidden{{end}} disabled aria-label="Time to spend {{.Account}} freely until"> <small class="until-note"{{if not .Limit.Until}} hidden{{end}}>then on pace{{if .Limit.UntilText}} · {{.Limit.UntilText}}{{end}}</small></span>{{end}} <button type="submit" hidden disabled>Save</button></form>{{end}}
 </div>{{end}}
 <header><h1>Usage routing</h1><span id="updated" class="sub">{{with .Status}}Usage checked {{template "time" (dict "ISO" .UsageCheckedAt "F" "stamp" "Text" .Updated)}}{{if ne .SettingsSource "dashboard"}} ({{.SettingsSource}} in use){{end}}{{end}}</span></header>
 <div class="refresh-controls"><label for="refresh-interval">Usage updates <span class="select"><select id="refresh-interval" data-seconds="{{with .Status}}{{.RefreshSeconds}}{{else}}60{{end}}" disabled><option value="0">Manual only</option><option value="1">Live (every second)</option><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option><option value="300">Every 5 minutes</option></select></span></label><button type="button" id="refresh-now">Update usage now</button><span class="history"><button type="button" id="undo" title="Nothing to undo" aria-keyshortcuts="Control+Z" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>Undo</button><button type="button" id="redo" title="Nothing to redo" aria-keyshortcuts="Control+Shift+Z" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg>Redo</button></span><span class="sub">Fresh provider usage. Limit saves apply immediately.</span><span id="refresh-note" role="status" aria-live="polite"></span></div>

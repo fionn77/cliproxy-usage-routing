@@ -154,9 +154,25 @@ weekly pace` / `no-pace`). While it is on, the account is stopped whenever it
 is more than 5 points over an even pace in that window (used % minus elapsed
 % of the window, the same figure as the page's "Over pace" mark), and
 re-enabled the moment time catches up; that moment is its `until`, so the
-out-of-usage reply below names it. A 5-hour window that has not started yet
+out-of-usage reply below names it. The 5 points are a setting per window
+(`limits.ALIAS.WINDOW.pace_tolerance_pct`, 0-100, field
+`limit_<alias>_<window>_pace_pct`, CLI `limit ALIAS --window weekly points
+10`); the page's pace marks stay at 5. A 5-hour window that has not started yet
 is never over pace. With both on, whichever floor is higher applies. There is
 no hysteresis: at the line an account follows your use in small steps.
+
+**Spend freely until** a time (`limits.ALIAS.WINDOW.pace_until`, an ISO time
+or empty; dashboard field `limit_<alias>_<window>_pace_until`; CLI `limit
+ALIAS until 07:00`, which sets the weekly window unless `--window` is given,
+and `until off`) lets an account use as much as it likes before that time,
+provided it is within that window's pace points when the time comes. Until
+then the pace floor is the one due at that time, so a night's spend is fixed
+up front, and the account is stopped once it is used up. This works whether
+or not Keep to pace is on. A window that resets before the time can be used up
+completely. Once the time passes the setting is ignored and Keep to pace
+applies as it is set, so nothing needs undoing. A fixed floor still applies
+throughout. On the page, the switch takes a time of day, meaning its next
+occurrence in the viewer's zone.
 
 - It only re-enables accounts it disabled itself (`stopped` in the state
   file). An account disabled by hand is never touched; one re-enabled by hand
@@ -419,7 +435,7 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
   `GET /v8/management/config/plugins/configs/usage-routing` (never the rest of
   the config, which holds client keys) and overlays it on the policy file.
   Fields: `controller`, `limit_<alias>_five_hour[_pct]`,
-  `limit_<alias>_weekly[_pct]` per account (alias with `_` for `-`),
+  `limit_<alias>_weekly[_pct]` with `_pace`, `_pace_pct` and `_pace_until` per window and account (alias with `_` for `-`),
   `expiring_weekly_first`, `five_hour_headroom` and its settings,
   `anti_flapping` and its settings, `reset_overrides`, `reset_watch`,
   `reset_watch_spend_reserve`, `reset_watch_<provider>_minutes`,

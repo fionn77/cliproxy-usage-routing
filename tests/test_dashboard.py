@@ -99,8 +99,8 @@ class DashboardFields(unittest.TestCase):
                                       "limit_claude_work_weekly": False,
                                       "limit_claude_work_five_hour_pct": 25})
         limit = p["limits"]["claude-work"]
-        self.assertEqual(policy_mod.window_settings(limit, "five_hour"), {"enabled": True, "min_remaining_pct": 25, "pace": False})
-        self.assertEqual(policy_mod.window_settings(limit, "weekly"), {"enabled": False, "min_remaining_pct": 17, "pace": False})
+        self.assertEqual(policy_mod.window_settings(limit, "five_hour"), {"enabled": True, "min_remaining_pct": 25, "pace": False, "pace_until": "", "pace_tolerance_pct": 5})
+        self.assertEqual(policy_mod.window_settings(limit, "weekly"), {"enabled": False, "min_remaining_pct": 17, "pace": False, "pace_until": "", "pace_tolerance_pct": 5})
         policy_mod.validate(p)
         limit["weekly"]["min_remaining_pct"] = 101
         with self.assertRaises(ValueError):
@@ -217,7 +217,56 @@ class LoadPolicy(unittest.TestCase):
         self.assertEqual(fake.patches, [("usage-routing", {"limit_claude_work_five_hour": True,
                                                           "limit_claude_work_five_hour_pct": 24})])
         self.assertEqual(policy_mod.window_settings(p["limits"]["claude-work"], "weekly"),
-                         {"enabled": True, "min_remaining_pct": 9, "pace": False})
+                         {"enabled": True, "min_remaining_pct": 9, "pace": False, "pace_until": "", "pace_tolerance_pct": 5})
+
+    def test_limit_until_sets_the_weekly_window_by_default(self):
+        p = sample_policy()
+        fake = FakeMgmt({})
+        with mock.patch.object(cli, "Management", lambda **kw: fake), \
+                mock.patch.object(cli, "until_value", lambda text: "2030-01-02T07:00+01:00"):
+            cli.cmd_limit(cli.build_parser().parse_args(["limit", "claude-work", "until", "07:00"]), p)
+        self.assertEqual(fake.patches, [("usage-routing", {"limit_claude_work_weekly_pace_until": "2030-01-02T07:00+01:00"})])
+        self.assertEqual(p["limits"]["claude-work"]["weekly"]["pace_until"], "2030-01-02T07:00+01:00")
+        self.assertEqual(policy_mod.window_settings(p["limits"]["claude-work"], "five_hour")["pace_until"], "")
+        policy_mod.validate(p)
+
+    def test_limit_points_sets_the_pace_tolerance(self):
+        p = sample_policy()
+        fake = FakeMgmt({})
+        with mock.patch.object(cli, "Management", lambda **kw: fake):
+            cli.cmd_limit(cli.build_parser().parse_args(
+                ["limit", "claude-work", "--window", "weekly", "pace", "points", "12"]), p)
+        self.assertEqual(fake.patches, [("usage-routing", {"limit_claude_work_weekly_pace": True,
+                                                          "limit_claude_work_weekly_pace_pct": 12})])
+        self.assertIn("week pace +12", status_page.limit_text(p, "claude-work"))
+        for bad in (["points", "101"], ["points"], ["points", "x"]):
+            with self.assertRaises(ValueError):
+                cli.cmd_limit(cli.build_parser().parse_args(["limit", "claude-work", *bad]), p)
+        policy_mod.apply_dashboard(p, {"limit_claude_work_weekly_pace_pct": 150})
+        self.assertEqual(p["limits"]["claude-work"]["weekly"]["pace_tolerance_pct"], 12)
+        policy_mod.validate(p)
+
+    def test_until_value(self):
+        from datetime import datetime, timezone
+        from usage_controller import localtime
+        with mock.patch.object(localtime, "LOCAL", timezone.utc):
+            now = datetime(2030, 1, 1, 22, 30, tzinfo=timezone.utc)
+            self.assertEqual(cli.until_value("07:00", now), "2030-01-02T07:00+00:00")
+            self.assertEqual(cli.until_value("23:15", now), "2030-01-01T23:15+00:00")
+            self.assertEqual(cli.until_value("2030-01-03T06:00", now), "2030-01-03T06:00+00:00")
+            self.assertEqual(cli.until_value("off", now), "")
+            for bad in ("25:00", "tomorrow", "2029-12-31T07:00"):
+                with self.assertRaises(ValueError):
+                    cli.until_value(bad, now)
+
+    def test_dashboard_until_field_is_normalised_or_ignored(self):
+        p = sample_policy()
+        ignored = policy_mod.apply_dashboard(p, {"limit_claude_work_weekly_pace_until": "2030-01-02T06:00:00.000Z",
+                                                 "limit_claude_work_five_hour_pace_until": "07:00"})
+        self.assertEqual(p["limits"]["claude-work"]["weekly"]["pace_until"], "2030-01-02T06:00+00:00")
+        self.assertEqual(ignored, ["limit_claude_work_five_hour_pace_until"])
+        policy_mod.apply_dashboard(p, {"limit_claude_work_weekly_pace_until": ""})
+        self.assertEqual(p["limits"]["claude-work"]["weekly"]["pace_until"], "")
 
     def test_init_migrates_live_shared_limit_instead_of_file_defaults(self):
         fake = FakeMgmt({"limit_claude_work": True, "limit_claude_work_pct": 17})
@@ -263,11 +312,14 @@ class StatusPage(unittest.TestCase):
                           "reset_watch", "reset_watch_spend_reserve"])
         self.assertEqual(work["five_limit"], {"field": "limit_claude_work_five_hour",
                          "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15,
-                          "pace_field": "limit_claude_work_five_hour_pace", "pace": False})
+                          "pace_field": "limit_claude_work_five_hour_pace", "pace": False,
+                          "pace_pct_field": "limit_claude_work_five_hour_pace_pct", "pace_pct": 5,
+                          "until_field": "limit_claude_work_five_hour_pace_until", "until": "", "until_text": ""})
         self.assertEqual(work["week_limit"]["field"], "limit_claude_work_weekly")
         self.assertIn({"account": "claude-work (weekly)", "switch": "limit_claude_work_weekly",
                        "pct": "limit_claude_work_weekly_pct",
-                       "pace": "limit_claude_work_weekly_pace"}, data["limit_fields"])
+                       "pace": "limit_claude_work_weekly_pace", "pace_pct": "limit_claude_work_weekly_pace_pct",
+                       "until": "limit_claude_work_weekly_pace_until"}, data["limit_fields"])
 
     def test_scrub_hides_file_names_and_addresses(self):
         names = {"claude-work@example.com.json": "claude-work"}

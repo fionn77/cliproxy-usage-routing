@@ -191,27 +191,44 @@ def limit_fields(policy: dict) -> list[dict]:
             switch, pct = policy_mod.limit_fields(alias, window)
             label = "5-hour" if window == "five_hour" else "weekly"
             out.append({"account": f"{alias} ({label})", "switch": switch, "pct": pct,
-                        "pace": policy_mod.pace_field(alias, window)})
+                        "pace": policy_mod.pace_field(alias, window),
+                        "pace_pct": policy_mod.pace_pct_field(alias, window),
+                        "until": policy_mod.until_field(alias, window)})
     return out
 
 
-def limit_controls(policy: dict, alias: str, window: str) -> dict:
-    """Independent inline editor for a single window."""
+def _until(cfg: dict, now: datetime | None) -> datetime | None:
+    return policy_mod.pace_target(cfg, now or datetime.now(localtime.LOCAL))
+
+
+def limit_controls(policy: dict, alias: str, window: str, now: datetime | None = None) -> dict:
+    """Independent inline editor for a single window. `until` is the
+    spend-until time while it lies ahead (ISO), else empty."""
     limit = policy.get("limits", {}).get(alias)
     if not limit:
-        return {"field": "", "pct_field": "", "on": False, "value": 15, "pace_field": "", "pace": False}
+        return {"field": "", "pct_field": "", "on": False, "value": 15, "pace_field": "", "pace": False,
+                "pace_pct_field": "", "pace_pct": policy_mod.PACE_TOLERANCE_PCT,
+                "until_field": "", "until": "", "until_text": ""}
     switch, pct = policy_mod.limit_fields(alias, window)
     cfg = policy_mod.window_settings(limit, window)
+    until = _until(cfg, now)
     return {"field": switch, "pct_field": pct, "on": cfg["enabled"], "value": cfg["min_remaining_pct"],
-            "pace_field": policy_mod.pace_field(alias, window), "pace": cfg["pace"]}
+            "pace_field": policy_mod.pace_field(alias, window), "pace": cfg["pace"],
+            "pace_pct_field": policy_mod.pace_pct_field(alias, window), "pace_pct": cfg["pace_tolerance_pct"],
+            "until_field": policy_mod.until_field(alias, window),
+            "until": until.isoformat(timespec="minutes") if until else "",
+            "until_text": f"{until.astimezone(localtime.LOCAL):%a %H:%M}" if until else ""}
 
 
-def limit_text(policy: dict, alias: str) -> str:
+def limit_text(policy: dict, alias: str, now: datetime | None = None) -> str:
     limit = policy_mod.limit_for(policy, alias)
     if not limit:
         return ""
     def text(cfg, label):
-        parts = ([f"{cfg['min_remaining_pct']}%"] if cfg["enabled"] else []) + (["pace"] if cfg["pace"] else [])
+        until = _until(cfg, now)
+        parts = (([f"{cfg['min_remaining_pct']}%"] if cfg["enabled"] else [])
+                 + ([f"free until {until.astimezone(localtime.LOCAL):%a %H:%M}"] if until else [])
+                 + ([f"pace +{cfg['pace_tolerance_pct']}"] if cfg["pace"] else []))
         return f"{label} {' + '.join(parts) or 'off'}"
     return " · ".join(text(policy_mod.window_settings(limit, w), label)
                       for w, label in (("five_hour", "5h"), ("weekly", "week")))
@@ -518,7 +535,9 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
         "pending_limit_fields": json.dumps([field for alias in report.get("pending_limits", [])
                                             for window in policy_mod.WINDOWS
                                             for field in (*policy_mod.limit_fields(alias, window),
-                                                          policy_mod.pace_field(alias, window))]),
+                                                          policy_mod.pace_field(alias, window),
+                                                          policy_mod.pace_pct_field(alias, window),
+                                                          policy_mod.until_field(alias, window))]),
         "settings_source": settings_source,
         "options": options(policy, report.get("session_hold")),
         "limit_fields": limit_fields(policy),

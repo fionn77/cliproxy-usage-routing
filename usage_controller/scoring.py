@@ -50,7 +50,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from . import localtime, planner
-from .policy import PACE_TOLERANCE_PCT, WINDOW_SECONDS, order_of, window_settings
+from .policy import PACE_TOLERANCE_PCT, WINDOW_SECONDS, order_of, pace_target, window_settings
 
 CLASSES = ("ok", "low-5h", "exhausted", "cooling")
 # Why an account that is first in your order is skipped, for the page.
@@ -209,22 +209,29 @@ def classify(account: Account, policy: dict, now: datetime) -> Ranked:
     return Ranked(account, klass, score, five_rem, week_rem, five_reset, week_reset, reasons)
 
 
-def pace_floor(reset: Optional[datetime], window: str, now: datetime) -> Optional[float]:
-    """The least % left that keeps a window within PACE_TOLERANCE_PCT of an
+def pace_floor(reset: Optional[datetime], window: str, now: datetime,
+               target: Optional[datetime] = None, tolerance: float = PACE_TOLERANCE_PCT) -> Optional[float]:
+    """The least % left that keeps a window within `tolerance` points of an
     even pace: the share of its time still to run, minus the tolerance. None
-    while the window's time is unknown (no reset, or one outside the window)."""
+    while the window's time is unknown (no reset, or one outside the window).
+
+    With a later `target` (spend until), the floor is the one due at that
+    time: whatever is used before then, the window is within the tolerance at
+    the target. None when the window resets first (spend all of it)."""
     if reset is None:
         return None
     length = WINDOW_SECONDS[window]
-    left = (reset - now).total_seconds()
-    if not 0 < left <= length:
+    if not 0 < (reset - now).total_seconds() <= length:
         return None
-    return left / length * 100 - PACE_TOLERANCE_PCT
+    left = (reset - max(now, target or now)).total_seconds()
+    if left <= 0:
+        return None
+    return left / length * 100 - tolerance
 
 
-def _pace_back(reset: datetime, window: str, left: float) -> datetime:
+def _pace_back(reset: datetime, window: str, left: float, tolerance: float = PACE_TOLERANCE_PCT) -> datetime:
     """When time has caught up with `left`: back within the pace tolerance."""
-    return reset - timedelta(seconds=(left + PACE_TOLERANCE_PCT) / 100 * WINDOW_SECONDS[window])
+    return reset - timedelta(seconds=(left + tolerance) / 100 * WINDOW_SECONDS[window])
 
 
 def over_limit(account: Account, limit: dict, policy: dict, now: datetime):
@@ -247,7 +254,8 @@ def over_limit(account: Account, limit: dict, policy: dict, now: datetime):
         ("five_hour", "5h", account.usage.five_used, five_reset),
         ("weekly", "week", account.usage.week_used, week_reset)):
         cfg = window_settings(limit, window)
-        if not (cfg["enabled"] or cfg["pace"]):
+        target = pace_target(cfg, now)
+        if not (cfg["enabled"] or cfg["pace"] or target):
             continue
         if used is None and not (reset is not None and reset <= now):
             unknown = True
@@ -258,10 +266,13 @@ def over_limit(account: Account, limit: dict, policy: dict, now: datetime):
         if cfg["enabled"] and left < cfg["min_remaining_pct"]:
             low.append((label, f"left {left:.0f}%", cfg["min_remaining_pct"], reset))
             continue
-        floor = pace_floor(reset, window, now) if cfg["pace"] else None
+        tolerance = cfg["pace_tolerance_pct"]
+        floor = pace_floor(reset, window, now, target, tolerance) if cfg["pace"] or target else None
         if floor is not None and left < floor:
-            over = floor + PACE_TOLERANCE_PCT - left
-            low.append((label, f"{over:.0f} points over pace", None, _pace_back(reset, window, left)))
+            over = floor + tolerance - left
+            due = f" for {target.astimezone(localtime.LOCAL):%a %H:%M}" if target else ""
+            # The floor holds until the target, then falls: time catches up after it.
+            low.append((label, f"{over:.0f} points over pace{due}", None, _pace_back(reset, window, left, tolerance)))
     if stale and not low:
         return None, "usage too old to apply a limit", None
     if not low:

@@ -58,7 +58,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.21.0"
+	version              = "1.22.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -115,7 +115,13 @@ func fields(path string) []configField {
 				configField{f.Switch, "boolean", f.Account + ": stop using this account when less than its limit is left in this window. It is turned back on after the reset; with no other account left, requests stop."},
 				configField{f.Pct, "integer", f.Account + ": limit, in % left (0-100)."})
 			if f.Pace != "" {
-				out = append(out, configField{f.Pace, "boolean", f.Account + ": keep to pace: stop using this account while it has used more than 5 points more of this window than the time gone by, and use it again as soon as time catches up."})
+				out = append(out, configField{f.Pace, "boolean", f.Account + ": keep to pace: stop using this account while it has used more of this window than the time gone by plus the points below, and use it again as soon as time catches up."})
+			}
+			if f.PacePct != "" {
+				out = append(out, configField{f.PacePct, "integer", f.Account + ": keep to pace: points over an even pace allowed (0-100, default 5); spend until uses it too."})
+			}
+			if f.Until != "" {
+				out = append(out, configField{f.Until, "string", f.Account + ": spend freely until this time (ISO, e.g. 2026-11-24T07:00+01:00; empty for none), but be within the pace points above when it comes. Afterwards Keep to pace applies as set."})
 			}
 		}
 	}

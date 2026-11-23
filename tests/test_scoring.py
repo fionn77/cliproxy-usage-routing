@@ -197,6 +197,15 @@ class PaceLimit(unittest.TestCase):
         # Back within pace once 45% of the week is left to run: 75.6 h before the reset.
         self.assertEqual(until, NOW + 84 * H - 0.45 * self.WEEK)
 
+    def test_tolerance_is_a_setting(self):
+        work = acct("work", 0, 2 * H, 60, 84 * H)              # 40% left, 10 points over pace
+        strict = {"weekly": {**self.PACE["weekly"], "pace_tolerance_pct": 0}}
+        loose = {"weekly": {**self.PACE["weekly"], "pace_tolerance_pct": 12}}
+        self.assertFalse(over_limit(work, loose, policy(), NOW)[0])
+        below, reason, until = over_limit(acct("work", 0, 2 * H, 52, 84 * H), strict, policy(), NOW)
+        self.assertEqual((below, reason), (True, "limit: week 2 points over pace"))
+        self.assertEqual(until, NOW + 84 * H - 0.48 * self.WEEK)
+
     def test_far_under_pace_can_be_used(self):
         self.assertFalse(over_limit(acct("work", 0, 2 * H, 5, 30 * H), self.PACE, policy(), NOW)[0])
 
@@ -221,6 +230,65 @@ class PaceLimit(unittest.TestCase):
         p["limits"]["work"]["weekly"]["pace"] = False
         self.assertIsNone(policy_mod.limit_for(p, "work"))
 
+
+
+class SpendUntil(unittest.TestCase):
+    """Spend freely until a time, but be within the pace tolerance by then."""
+    WEEK = 168 * H
+
+    def limit(self, at, pace=False):
+        return {"weekly": {"enabled": False, "min_remaining_pct": 15, "pace": pace,
+                           "pace_until": at.isoformat()}}
+
+    def test_may_go_over_pace_now_if_on_pace_at_the_target(self):
+        # 84 h left now; at the target (10 h on) 74 h are left: 44% even, 39% the floor.
+        work = acct("work", 0, 2 * H, 60, 84 * H)                # 40% left: over pace now
+        self.assertFalse(over_limit(work, self.limit(NOW + 10 * H), policy(), NOW)[0])
+        self.assertTrue(over_limit(work, PaceLimit.PACE, policy(), NOW)[0])
+
+    def test_stops_once_the_target_pace_is_used_up(self):
+        work = acct("work", 0, 2 * H, 62, 84 * H)                # 38% left < 39%
+        below, reason, until = over_limit(work, self.limit(NOW + 10 * H), policy(), NOW)
+        self.assertTrue(below)
+        self.assertTrue(reason.startswith("limit: week 6 points over pace for "), reason)
+        # Back when 43% of the week is left to run, after the target.
+        self.assertEqual(until, NOW + 84 * H - 0.43 * self.WEEK)
+        self.assertGreater(until, NOW + 10 * H)
+
+    def test_target_uses_the_window_tolerance(self):
+        work = acct("work", 0, 2 * H, 62, 84 * H)                # 38% left; 44% even at the target
+        limit = self.limit(NOW + 10 * H)
+        limit["weekly"]["pace_tolerance_pct"] = 10
+        self.assertFalse(over_limit(work, limit, policy(), NOW)[0])
+        limit["weekly"]["pace_tolerance_pct"] = 0
+        self.assertTrue(over_limit(work, limit, policy(), NOW)[0])
+
+    def test_a_window_that_resets_first_is_free(self):
+        work = acct("work", 0, 2 * H, 99, 5 * H)
+        self.assertFalse(over_limit(work, self.limit(NOW + 10 * H), policy(), NOW)[0])
+
+    def test_a_passed_target_hands_back_to_the_pace_switch(self):
+        work = acct("work", 0, 2 * H, 60, 84 * H)
+        self.assertFalse(over_limit(work, self.limit(NOW - H), policy(), NOW)[0])
+        self.assertTrue(over_limit(work, self.limit(NOW - H, pace=True), policy(), NOW)[0])
+
+    def test_fixed_floor_still_applies(self):
+        limit = self.limit(NOW + 10 * H)
+        limit["weekly"]["enabled"] = True
+        below, reason, _ = over_limit(acct("work", 0, 2 * H, 90, 3 * H), limit, policy(), NOW)
+        self.assertEqual((below, reason), (True, "limit: week left 10% < 15%"))
+
+    def test_limit_for_counts_a_target(self):
+        from usage_controller import policy as policy_mod
+        p = policy()
+        p["limits"] = {"work": {"enabled": False, "min_remaining_pct": 15, **self.limit(NOW + H)}}
+        self.assertIsNotNone(policy_mod.limit_for(p, "work"))
+
+    def test_pace_floor_with_target(self):
+        from usage_controller.scoring import pace_floor
+        self.assertAlmostEqual(pace_floor(NOW + 84 * H, "weekly", NOW, NOW + 10 * H), 74 / 168 * 100 - 5)
+        self.assertAlmostEqual(pace_floor(NOW + 84 * H, "weekly", NOW), 45)
+        self.assertIsNone(pace_floor(NOW + 5 * H, "weekly", NOW, NOW + 10 * H))
 
 class MissingData(unittest.TestCase):
     def test_holds_when_any_account_lacks_usage(self):

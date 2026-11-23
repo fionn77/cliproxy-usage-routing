@@ -79,7 +79,11 @@ DEFAULTS = {
     # A window can override enabled and min_remaining_pct; the controller
     # stops the account when any enabled window crosses its own floor. A
     # window's `pace` switch also stops it while it is more than
-    # PACE_TOLERANCE_PCT points over an even pace (used vs. time elapsed).
+    # `pace_tolerance_pct` points (default PACE_TOLERANCE_PCT) over an even
+    # pace (used vs. time elapsed).
+    # `pace_until` (an ISO time, "" for none) lets it spend freely until then
+    # while still arriving there within the pace tolerance: until that time
+    # the window is held to the pace it must have then, with or without `pace`.
     "limits": {},
     # Reset overrides: {"account", "window": five_hour|weekly, "resets_at", "note"}.
     "overrides": [],
@@ -146,7 +150,8 @@ DASHBOARD_LIMITS = {"pct": (0, 100), "minutes": (0, 1440),
 WINDOWS = ("five_hour", "weekly")
 WINDOW_SECONDS = {"five_hour": 5 * 3600, "weekly": 7 * 24 * 3600}
 # How far over an even pace an account may be (percentage points of the
-# window): the page's pace marks and the `pace` limit use the same figure.
+# window): the page's pace marks use this figure; each window's `pace` limit
+# starts with it and can set its own (`pace_tolerance_pct`).
 PACE_TOLERANCE_PCT = 5
 
 
@@ -154,8 +159,26 @@ def window_settings(limit: dict | None, window: str) -> dict:
     """Effective window settings; old shared limits remain the fallback."""
     limit = limit or {}
     base = {"enabled": limit.get("enabled", False),
-            "min_remaining_pct": limit.get("min_remaining_pct", 15), "pace": False}
+            "min_remaining_pct": limit.get("min_remaining_pct", 15), "pace": False, "pace_until": "",
+            "pace_tolerance_pct": PACE_TOLERANCE_PCT}
     return {**base, **limit.get(window, {})}
+
+
+def parse_time(value) -> datetime | None:
+    """An ISO time with a zone (a trailing Z allowed), else None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else None
+
+
+def pace_target(cfg: dict, now: datetime) -> datetime | None:
+    """The time a window is paced towards while its `pace_until` lies ahead, else None."""
+    at = parse_time(cfg.get("pace_until"))
+    return at if at and at > now else None
 
 
 def limit_fields(alias: str, window: str | None = None) -> tuple[str, str]:
@@ -171,6 +194,16 @@ def pace_field(alias: str, window: str) -> str:
     return limit_fields(alias, window)[0] + "_pace"
 
 
+def pace_pct_field(alias: str, window: str) -> str:
+    """Dashboard field name for one window's pace tolerance (points over even pace)."""
+    return limit_fields(alias, window)[0] + "_pace_pct"
+
+
+def until_field(alias: str, window: str) -> str:
+    """Dashboard field name for one window's spend-until time."""
+    return limit_fields(alias, window)[0] + "_pace_until"
+
+
 def dashboard_fields(policy: dict) -> dict:
     """Every dashboard field -> policy path, rule fields first, then account limits."""
     fields = dict(DASHBOARD_FIELDS)
@@ -183,14 +216,17 @@ def dashboard_fields(policy: dict) -> dict:
             fields[switch] = ("limits", alias, window, "enabled")
             fields[pct] = ("limits", alias, window, "min_remaining_pct")
             fields[pace_field(alias, window)] = ("limits", alias, window, "pace")
+            fields[pace_pct_field(alias, window)] = ("limits", alias, window, "pace_tolerance_pct")
+            fields[until_field(alias, window)] = ("limits", alias, window, "pace_until")
     return fields
 
 
 def limit_for(policy: dict, alias: str) -> dict | None:
-    """The account limit when either window is switched on, else None."""
+    """The account limit when either window is switched on (a floor, pace or a
+    spend-until time; an expired one is ignored when applied), else None."""
     limit = policy.get("limits", {}).get(alias) if alias else None
-    return limit if limit and any(window_settings(limit, w)["enabled"] or window_settings(limit, w)["pace"]
-                                  for w in WINDOWS) else None
+    return limit if limit and any(cfg["enabled"] or cfg["pace"] or cfg["pace_until"]
+                                  for cfg in (window_settings(limit, w) for w in WINDOWS)) else None
 
 
 def _node(policy: dict, path: tuple) -> tuple[dict, str]:
@@ -257,6 +293,11 @@ def _coerce(field: str, value):
         if field == "usage_refresh_seconds":
             return int(value) if value in (0, 1, 15, 30, 60, 120, 300) else None
         return int(value) if 0 <= value <= 9_000_000_000_000_000 else None
+    if field.endswith("_pace_until"):
+        if value == "":
+            return ""
+        at = parse_time(value)
+        return at.isoformat(timespec="minutes") if at else None
     if field.endswith(("_pct", "_minutes")):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
             return None
@@ -400,6 +441,11 @@ def validate(policy: dict) -> None:
                 raise ValueError(f"limits.{alias}.{window}.enabled must be true or false")
             if not isinstance(cfg["pace"], bool):
                 raise ValueError(f"limits.{alias}.{window}.pace must be true or false")
+            tol = cfg["pace_tolerance_pct"]
+            if isinstance(tol, bool) or not isinstance(tol, int) or not 0 <= tol <= 100:
+                raise ValueError(f"limits.{alias}.{window}.pace_tolerance_pct must be a whole number 0-100")
+            if cfg["pace_until"] != "" and parse_time(cfg["pace_until"]) is None:
+                raise ValueError(f"limits.{alias}.{window}.pace_until must be an ISO time with a zone, or empty")
             pct = cfg["min_remaining_pct"]
             if isinstance(pct, bool) or not isinstance(pct, int) or not 0 <= pct <= 100:
                 raise ValueError(f"limits.{alias}.{window}.min_remaining_pct must be a whole number 0-100")

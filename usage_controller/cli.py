@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import controller
 from . import localtime
@@ -130,6 +131,9 @@ def name_new_accounts(api: Management | None = None) -> list[str]:
                 fields.update({switch: cfg["enabled"], pct: cfg["min_remaining_pct"]})
                 if window:
                     fields[policy_mod.pace_field(alias, window)] = cfg.get("pace", False)
+                    fields[policy_mod.until_field(alias, window)] = cfg.get("pace_until", "")
+                    fields[policy_mod.pace_pct_field(alias, window)] = cfg.get(
+                        "pace_tolerance_pct", policy_mod.PACE_TOLERANCE_PCT)
         api.patch_plugin_config(policy_mod.PLUGIN_ID, fields)
         print(f"named new account(s): {', '.join(added)}")
         return added
@@ -469,31 +473,68 @@ def cmd_set(args, policy):
     print(f"{args.key} = {args.value}")
 
 
+LIMIT_USAGE = ("usage: limit ACCOUNT [--window five_hour|weekly] on [PCT] | off | PCT | pace | no-pace "
+               "| points N (pace tolerance) | until HH:MM|ISO-TIME|off")
+
+
+def until_value(text: str, now: datetime | None = None) -> str:
+    """`until` argument -> stored pace_until: HH:MM is its next occurrence in
+    the local zone, an ISO time is kept (local zone when it has none), off is ""."""
+    if text in ("off", "none", ""):
+        return ""
+    now = now or datetime.now(localtime.LOCAL)
+    if re.fullmatch(r"\d{1,2}:\d{2}", text):
+        hour, minute = map(int, text.split(":"))
+        if hour > 23 or minute > 59:
+            raise ValueError(f"not a time of day: {text}")
+        at = now.astimezone(localtime.LOCAL).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if at <= now:
+            at = (at.replace(tzinfo=None) + timedelta(days=1)).replace(tzinfo=localtime.LOCAL)
+    else:
+        try:
+            at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(f"until takes HH:MM, an ISO time or off, not {text}") from None
+        at = at if at.tzinfo else at.replace(tzinfo=localtime.LOCAL)
+    if at <= now:
+        raise ValueError(f"{text} has already passed")
+    return at.isoformat(timespec="minutes")
+
+
 def cmd_limit(args, policy):
-    """limit ACCOUNT on [PCT] | off | PCT | pace | no-pace"""
+    """limit ACCOUNT on [PCT] | off | PCT | pace | no-pace | until HH:MM|off"""
     limits = policy["limits"]
     if args.account not in limits:
         raise ValueError(f"unknown account {args.account}; choose from {', '.join(limits)}")
     limit = limits[args.account]
     changes = {}
-    for word in args.setting:
+    words = iter(args.setting)
+    for word in words:
         if word in ("on", "off"):
             changes["enabled"] = word == "on"
         elif word in ("pace", "no-pace"):
             changes["pace"] = word == "pace"
+        elif word == "points":
+            points = next(words, "")
+            if not (points.isdigit() and int(points) <= 100):
+                raise ValueError("points takes a whole number 0-100: how far over even pace is allowed")
+            changes["pace_tolerance_pct"] = int(points)
+        elif word == "until":
+            changes["pace_until"] = until_value(next(words, ""))
         elif word.isdigit() and 0 <= int(word) <= 100:
             changes["min_remaining_pct"] = int(word)
         else:
-            raise ValueError("usage: limit ACCOUNT [--window five_hour|weekly] on [PCT] | off | PCT | pace | no-pace")
+            raise ValueError(LIMIT_USAGE)
     if not changes:
-        raise ValueError("usage: limit ACCOUNT on [PCT] | off | PCT")
+        raise ValueError(LIMIT_USAGE)
     window = getattr(args, "window", None)
     if window not in policy_mod.WINDOWS:
-        window = None
+        # A spend-until time is meant for the week: without --window it sets only that.
+        window = "weekly" if "pace_until" in changes else None
     values = {}
     # No --window preserves the old command's meaning: edit both windows.
     if window is None:
-        shared = {k: v for k, v in changes.items() if k != "pace"}
+        shared = {k: v for k, v in changes.items() if k in ("enabled", "min_remaining_pct")}
         limit.update(shared)
         switch, pct = policy_mod.limit_fields(args.account)
         values.update({(switch if k == "enabled" else pct): v for k, v in shared.items()})
@@ -503,7 +544,9 @@ def cmd_limit(args, policy):
         if window or w in limit:
             limit[w] = cfg
         switch, pct = policy_mod.limit_fields(args.account, w)
-        names = {"enabled": switch, "min_remaining_pct": pct, "pace": policy_mod.pace_field(args.account, w)}
+        names = {"enabled": switch, "min_remaining_pct": pct, "pace": policy_mod.pace_field(args.account, w),
+                 "pace_until": policy_mod.until_field(args.account, w),
+                 "pace_tolerance_pct": policy_mod.pace_pct_field(args.account, w)}
         values.update({names[k]: v for k, v in changes.items()})
     Management().patch_plugin_config(policy_mod.PLUGIN_ID, values)
     policy_mod.save(policy)
@@ -640,7 +683,9 @@ def build_parser():
         p = sub.add_parser(name, help=f"{name} an option: {', '.join(policy_mod.OPTIONS)}")
         p.add_argument("option", choices=list(policy_mod.OPTIONS))
     p = sub.add_parser("limit", help="account limit: `limit claude-work on 15`, `limit claude-work off`, "
-                       "`limit claude-work --window weekly pace` (stop while more than 5 points over pace; `no-pace` ends it)")
+                       "`limit claude-work --window weekly pace` (stop while more than 5 points over pace; `no-pace` ends it; "
+                       "`points 10` allows 10), "
+                       "`limit claude-work until 07:00` (spend freely, but be on weekly pace at 07:00; `until off` ends it)")
     p.add_argument("account")
     p.add_argument("setting", nargs="+")
     p.add_argument("--window", choices=policy_mod.WINDOWS, help="edit just this window; omitted edits both")
