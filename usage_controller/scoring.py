@@ -50,7 +50,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from . import localtime, planner
-from .policy import PACE_TOLERANCE_PCT, WINDOW_SECONDS, order_of, pace_target, window_settings
+from .policy import PACE_TOLERANCE_PCT, WINDOW_SECONDS, limit_for, only_rule, order_of, pace_target, window_settings
 
 CLASSES = ("ok", "low-5h", "exhausted", "cooling")
 # Why an account that is first in your order is skipped, for the page.
@@ -285,6 +285,43 @@ def over_limit(account: Account, limit: dict, policy: dict, now: datetime):
                                        for label, text, floor, _ in low)
     backs = [back for _, _, _, back in low if back is not None]
     return True, reason, max(backs) if len(backs) == len(low) and not unknown else None
+
+
+def used_up(account: Account, now: datetime) -> bool:
+    """A window at 100% whose reset is still ahead (or unknown)."""
+    u = account.usage
+    return bool(u) and any(used is not None and used >= 100 and (reset is None or reset > now)
+                           for used, reset in ((u.five_used, u.five_reset), (u.week_used, u.week_reset)))
+
+
+def only_holds(accounts: list, policy: dict, now: datetime) -> tuple[dict, list]:
+    """Use only, per provider: ({provider: rule} still in force, [providers
+    whose setting has ended and should be cleared]).
+
+    A rule ends when its time passes, or, for "used-up", once its account
+    cannot serve: stopped by its own limits, a window used up, off by hand or
+    after access loss. An account that is missing keeps the rule waiting."""
+    holds, ended = {}, []
+    for provider in policy.get("providers", []):
+        cfg = (policy.get("only") or {}).get(provider) or {}
+        if not cfg.get("account"):
+            continue
+        rule = only_rule(policy, provider, now)
+        if rule is None:
+            if policy.get("enabled", True):
+                ended.append(provider)        # its time has passed
+            continue
+        mine = next((a for a in accounts if a.provider == provider and a.alias == rule["account"]), None)
+        if mine is None:
+            continue
+        if rule["used_up"]:
+            limit = limit_for(policy, mine.alias)
+            own = over_limit(mine, limit, policy, now)[0] if limit else False
+            if (mine.auth_failure or (mine.disabled and not mine.held) or own or used_up(mine, now)):
+                ended.append(provider)
+                continue
+        holds[provider] = rule
+    return holds, ended
 
 
 def _sort_key(r: Ranked):

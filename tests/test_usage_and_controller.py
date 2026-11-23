@@ -327,6 +327,80 @@ class Cycle(unittest.TestCase):
         self.assertNotIn("$TOKEN$", text)
 
 
+class UseOnly(unittest.TestCase):
+    """Use only claude-gmail: claude-work is stopped while it lasts."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        patcher = mock.patch.object(controller, "STATE_PATH", Path(self.tmp.name) / "state.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.policy = sample_policy()
+        self.policy["aliases"] = {"claude-work": "claude-work.json", "claude-gmail": "claude-gmail.json"}
+        self.policy["limits"]["claude-work"] = {"enabled": False, "min_remaining_pct": 15}
+        self.api = FakeAPI(files(), copy.deepcopy(BODIES))
+
+    def only(self, until=""):
+        self.policy["only"]["claude"] = {"account": "claude-gmail", "until": until}
+
+    def run_cycle(self, minutes=0):
+        return controller.cycle(self.policy, dry_run=False, now=NOW + timedelta(minutes=minutes), api=self.api)
+
+    def row(self, report, name):
+        return next(r for r in report["accounts"] if r["name"] == name)
+
+    def test_stops_the_other_accounts_until_switched_off(self):
+        self.only()
+        report = self.run_cycle()
+        self.assertIn(("claude-work.json", "off"), self.api.writes)
+        self.assertEqual(report["limits"], [{"account": "claude-work", "action": "stopped",
+                                             "reason": "use only claude-gmail"}])
+        self.assertEqual(report["decisions"]["claude"]["preferred"], "claude-gmail.json")
+        self.assertEqual(report["only"]["claude"], {"account": "claude-gmail", "until": None, "used_up": False})
+        self.assertNotIn(("codex-plus.json", "off"), self.api.writes)      # other providers untouched
+        self.policy["only"]["claude"] = {"account": "", "until": ""}
+        report = self.run_cycle(5)
+        self.assertEqual(report["limits"][0]["action"], "resumed")
+        self.assertFalse(self.row(report, "claude-work.json")["stopped"])
+
+    def test_a_time_ends_it_and_clears_the_setting(self):
+        self.only((NOW + timedelta(hours=1)).isoformat())
+        report = self.run_cycle()
+        self.assertEqual(self.row(report, "claude-work.json")["until"], (NOW + timedelta(hours=1)).isoformat())
+        self.api.writes.clear()
+        report = self.run_cycle(61)
+        self.assertIn(("claude-work.json", "on"), self.api.writes)
+        self.assertIn(("plugin", {"only_claude": "", "only_claude_until": ""}), self.api.writes)
+        self.assertEqual(report["only_ended"], ["claude"])
+        self.assertEqual(self.policy["only"]["claude"]["account"], "")
+
+    def test_used_up_hands_back_once_the_account_cannot_serve(self):
+        self.only("used-up")
+        self.run_cycle()
+        self.api.bodies["claude-gmail.json"]["five_hour"]["utilization"] = 100.0
+        self.api.writes.clear()
+        report = self.run_cycle(5)
+        self.assertIn(("claude-work.json", "on"), self.api.writes)
+        self.assertEqual(report["only_ended"], ["claude"])
+
+    def test_used_up_also_ends_at_the_accounts_own_limit(self):
+        self.only("used-up")
+        self.policy["limits"]["claude-gmail"] = {"enabled": True, "min_remaining_pct": 15}  # 9% left
+        report = self.run_cycle()
+        self.assertNotIn(("claude-work.json", "off"), self.api.writes)
+        self.assertIn(("claude-gmail.json", "off"), self.api.writes)
+        self.assertEqual(report["only_ended"], ["claude"])
+
+    def test_controller_off_releases_and_keeps_the_setting(self):
+        self.only()
+        self.run_cycle()
+        self.policy["enabled"] = False
+        report = self.run_cycle(5)
+        self.assertEqual(report["limits"][0]["action"], "resumed")
+        self.assertEqual(report["only_ended"], [])
+
+
 class Limits(unittest.TestCase):
     """Work's limit on: 5h 47% used, so a 60% limit (53% left) stops him."""
 

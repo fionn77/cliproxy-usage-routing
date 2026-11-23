@@ -12,14 +12,15 @@ from datetime import datetime, timedelta, timezone
 from . import controller
 from . import localtime
 from . import policy as policy_mod
-from . import banked, health, naming, reset_watch, status_page
+from . import banked, health, naming, reset_watch, settings, status_page
+from .settings import until_value
 from . import usage as usage_mod
 from .mgmt import Management, ManagementError
 
 LOCAL = localtime.LOCAL
 # Commands that talk to the proxy; the switches live in its config
 # (Plugins page → usage-routing), so enable/disable/set need it too.
-NEEDS_KEY = {"status", "run", "live", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename",
+NEEDS_KEY = {"status", "run", "live", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename", "only", "mcp",
              "resets", "banked", "enable-account"}
 
 
@@ -477,36 +478,9 @@ LIMIT_USAGE = ("usage: limit ACCOUNT [--window five_hour|weekly] on [PCT] | off 
                "| points N (pace tolerance) | until HH:MM|ISO-TIME|off")
 
 
-def until_value(text: str, now: datetime | None = None) -> str:
-    """`until` argument -> stored pace_until: HH:MM is its next occurrence in
-    the local zone, an ISO time is kept (local zone when it has none), off is ""."""
-    if text in ("off", "none", ""):
-        return ""
-    now = now or datetime.now(localtime.LOCAL)
-    if re.fullmatch(r"\d{1,2}:\d{2}", text):
-        hour, minute = map(int, text.split(":"))
-        if hour > 23 or minute > 59:
-            raise ValueError(f"not a time of day: {text}")
-        at = now.astimezone(localtime.LOCAL).replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if at <= now:
-            at = (at.replace(tzinfo=None) + timedelta(days=1)).replace(tzinfo=localtime.LOCAL)
-    else:
-        try:
-            at = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
-            raise ValueError(f"until takes HH:MM, an ISO time or off, not {text}") from None
-        at = at if at.tzinfo else at.replace(tzinfo=localtime.LOCAL)
-    if at <= now:
-        raise ValueError(f"{text} has already passed")
-    return at.isoformat(timespec="minutes")
-
-
 def cmd_limit(args, policy):
     """limit ACCOUNT on [PCT] | off | PCT | pace | no-pace | until HH:MM|off"""
-    limits = policy["limits"]
-    if args.account not in limits:
-        raise ValueError(f"unknown account {args.account}; choose from {', '.join(limits)}")
-    limit = limits[args.account]
+    settings.check_account(policy, args.account)
     changes = {}
     words = iter(args.setting)
     for word in words:
@@ -531,26 +505,28 @@ def cmd_limit(args, policy):
     if window not in policy_mod.WINDOWS:
         # A spend-until time is meant for the week: without --window it sets only that.
         window = "weekly" if "pace_until" in changes else None
-    values = {}
-    # No --window preserves the old command's meaning: edit both windows.
-    if window is None:
-        shared = {k: v for k, v in changes.items() if k in ("enabled", "min_remaining_pct")}
-        limit.update(shared)
-        switch, pct = policy_mod.limit_fields(args.account)
-        values.update({(switch if k == "enabled" else pct): v for k, v in shared.items()})
-    for w in ([window] if window else policy_mod.WINDOWS):
-        cfg = policy_mod.window_settings(limit, w)
-        cfg.update(changes)
-        if window or w in limit:
-            limit[w] = cfg
-        switch, pct = policy_mod.limit_fields(args.account, w)
-        names = {"enabled": switch, "min_remaining_pct": pct, "pace": policy_mod.pace_field(args.account, w),
-                 "pace_until": policy_mod.until_field(args.account, w),
-                 "pace_tolerance_pct": policy_mod.pace_pct_field(args.account, w)}
-        values.update({names[k]: v for k, v in changes.items()})
-    Management().patch_plugin_config(policy_mod.PLUGIN_ID, values)
-    policy_mod.save(policy)
+    settings.apply_limit(policy, args.account, window, changes, Management())
     print(f"{args.account} limit: {status_page.limit_text(policy, args.account) or 'off'} (applies after settings save)")
+
+
+def cmd_only(args, policy):
+    """only ACCOUNT [until TIME|used-up] | only off [PROVIDER|ACCOUNT]"""
+    words = list(args.setting)
+    if args.account == "off":
+        targets = words or [p for p in policy["providers"] if (policy.get("only") or {}).get(p, {}).get("account")]
+        for target in targets:
+            settings.clear_only(policy, target, Management())
+            print(f"{target}: use only off; every account in use again")
+        if not targets:
+            print("use only is off for every provider")
+        return
+    until = ""
+    if words:
+        if words[0] != "until" or len(words) < 2:
+            raise ValueError("usage: only ACCOUNT [until HH:MM|ISO-TIME|used-up] | only off [PROVIDER]")
+        until = settings.only_until(" ".join(words[1:]))
+    provider = settings.set_only(policy, args.account, until, Management())
+    print(settings.only_text(policy, provider) + " (applies after settings save)")
 
 
 def cmd_dashboard_init(args, policy):
@@ -711,6 +687,13 @@ def build_parser():
     p = sub.add_parser("rename", help="rename an account everywhere, e.g. `rename codex-outlook codex-free`")
     p.add_argument("old")
     p.add_argument("new")
+    p = sub.add_parser("only", help="use only one account of its provider: `only claude-john`, "
+                       "`only claude-john until 07:00`, `only claude-john until used-up`; `only off [claude]` ends it")
+    p.add_argument("account")
+    p.add_argument("setting", nargs="*")
+    p = sub.add_parser("mcp", help="serve the MCP endpoint for agents (loopback; CLIPROXY_MCP_HOST/PORT, default 127.0.0.1:8318)")
+    p.add_argument("--host")
+    p.add_argument("--port", type=int)
     sub.add_parser("dashboard-init", help="add missing switches and account limits to the dashboard's plugin config")
     p = sub.add_parser("ha-publish", help="mirror status.json to Home Assistant over MQTT (cliproxy-usage-ha.path runs this)")
     p.add_argument("--test-event", action="store_true", help="send one test phone notification instead")
@@ -739,6 +722,10 @@ def main(argv=None):
     if args.command == "ha-publish":
         from . import home_assistant
         sys.exit(home_assistant.main(test_event=args.test_event))
+    if args.command == "mcp":
+        from . import mcp_server
+        mcp_server.serve(args.host, args.port)
+        return
     try:
         try:
             policy, source = load_policy(args.command)
@@ -760,6 +747,8 @@ def main(argv=None):
             cmd_set(args, policy)
         elif args.command == "limit":
             cmd_limit(args, policy)
+        elif args.command == "only":
+            cmd_only(args, policy)
         elif args.command == "policy":
             print(json.dumps(policy, indent=2))
         elif args.command == "override":

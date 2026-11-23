@@ -29,7 +29,7 @@ from . import banked as banked_mod
 from . import reset_watch
 from . import usage as usage_mod
 from .mgmt import Management, ManagementError
-from .scoring import Account, Usage, decide, over_limit
+from .scoring import Account, Usage, decide, only_holds, over_limit
 
 STATE_DIR = Path(os.environ.get("CLIPROXY_USAGE_STATE", Path.home() / ".local/state/cliproxy-usage"))
 STATE_PATH = STATE_DIR / "state.json"
@@ -309,13 +309,17 @@ def enforce_limits(api: Management, accounts: list, policy: dict, state: dict,
     early reset is announced (reset_watch spend_reserve)."""
     stopped = state.setdefault("stopped", {})
     actions, errors = [], []
+    only, _ = only_holds(accounts, policy, now)
     for account in accounts:
         if account.auth_failure and policy.get("enabled", True):
             continue  # access-loss holds must never resume at a quota reset
         if account.disabled and not account.held:
             continue                     # disabled by hand
         limit = policy_mod.limit_for(policy, account.alias) if policy.get("enabled", True) else None
-        if limit is not None and account.provider in (paused or {}):
+        rule = only.get(account.provider)
+        if rule and account.alias != rule["account"]:
+            below, reason, until = True, f"use only {rule['account']}", rule["until"]
+        elif limit is not None and account.provider in (paused or {}):
             below, reason, until = False, paused[account.provider], None
         elif limit is None:
             below, reason, until = False, "limit off", None
@@ -348,6 +352,23 @@ def enforce_limits(api: Management, accounts: list, policy: dict, state: dict,
             stopped.pop(account.name, None)
         actions.append({"account": account.alias or account.name, "action": action, "reason": reason})
     return actions, errors
+
+
+def clear_only(api: Management, policy: dict, providers: list) -> list:
+    """Switch Use only off for providers whose setting has ended: in the
+    dashboard (the source of truth), the policy file and this run's policy."""
+    errors = []
+    for provider in providers:
+        try:
+            api.patch_plugin_config(policy_mod.PLUGIN_ID, {f"only_{provider}": "", f"only_{provider}_until": ""})
+            saved = policy_mod.load()
+            saved.setdefault("only", {})[provider] = {"account": "", "until": ""}
+            policy_mod.save(saved)
+        except (ManagementError, OSError, ValueError) as exc:
+            errors.append(f"use only {provider}: {exc}")
+            continue
+        policy.setdefault("only", {})[provider] = {"account": "", "until": ""}
+    return errors
 
 
 GO_DURATION = re.compile(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)")
@@ -459,6 +480,9 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
     paused = {p: "limit paused: a reset is announced" for p, w in watch.items() if w["pause_limits"]}
     auth_actions, auth_errors = health.enforce(api, accounts, policy, state, now, dry_run)
     limit_actions, errors = enforce_limits(api, accounts, policy, state, now, dry_run, paused)
+    only, only_ended = only_holds(accounts, policy, now)
+    if only_ended and not dry_run:
+        errors.extend(clear_only(api, policy, only_ended))
     errors.extend(auth_errors)
     for account in accounts:
         if account.auth_failure:
@@ -511,6 +535,9 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
         "errors": errors,
         "accounts": rows,
         "reset_watch": watch,
+        "only": {p: {"account": r["account"], "until": r["until"].isoformat() if r["until"] else None,
+                     "used_up": r["used_up"]} for p, r in only.items()},
+        "only_ended": only_ended,
         "session_hold": {**state.get("session_hold", {}), "changed": hold_change},
         # Changed readings, so a late stop can be traced in the journal afterwards.
         "usage_changes": [f"{a.alias or a.name} 5h {left[0]}% left, week {left[1]}% left ({a.usage.source})"

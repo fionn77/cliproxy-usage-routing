@@ -193,6 +193,23 @@ occurrence in the viewer's zone.
   Plugins page after the next run and a proxy restart (the plugin declares its
   fields at load time from `limit_fields` in the status file).
 
+### Use only one account
+
+**Use only** (`only.PROVIDER = {"account": ALIAS, "until": ...}`, dashboard
+fields `only_<provider>` and `only_<provider>_until`, CLI `only ALIAS [until
+07:00|used-up]` and `only off [PROVIDER]`) makes the controller stop the
+provider's other accounts, with the reason `use only ALIAS`, and resume them
+when it ends. `until` is empty (until switched off), `used-up` (until that
+account cannot serve: stopped by its own limits, a window at 100%, or off by
+hand or after access loss; then the others take over) or an ISO time. The
+controller clears the setting when it ends, so it does not come back after a
+reset. Combined with Spend freely until, "use only claude-john freely until
+07:00" is two settings that both end at 07:00. While the account it names is
+paused by its own limits, the others stay paused and clients get the limit
+reply below, until the time or until it is back. Switching the controller off
+resumes the others and keeps the setting. On the page: **Use only this
+account** on each card, and a banner with **Use all accounts** while it is on.
+
 ### What clients see when every account is stopped or used up
 
 With no account of a provider able to serve because of usage limits, the
@@ -573,9 +590,44 @@ cliproxy-usage banked use claude-work   # use one (asks first)
 cliproxy-usage resets              # sources, pending announcement, last reset
 cliproxy-usage resets check        # check every source now
 cliproxy-usage resets test https://example.org/feed.xml claude   # how a source would be read
+cliproxy-usage limit claude-work until 07:00      # spend freely until 07:00, on weekly pace then
+cliproxy-usage limit claude-work --window weekly pace points 10
+cliproxy-usage only claude-work until 07:00       # pause the other Claude accounts until 07:00
+cliproxy-usage only claude-work until used-up     # ... until this one cannot serve
+cliproxy-usage only off claude
+cliproxy-usage mcp                 # MCP endpoint for agents (the service runs this)
 cliproxy-usage rename claude-gmail claude-home
 cliproxy-usage policy              # effective policy
 ```
+
+## MCP server for agents (optional)
+
+`cliproxy-usage mcp` serves an [MCP](https://modelcontextprotocol.io) endpoint
+(Streamable HTTP with JSON responses, stdlib only), so an agent can be asked in
+plain words: "use claude-john as much as you like until 7", "use only
+codex-gmail until it is used up", "how much has claude-gmail got left?". Its
+tools are fixed: `usage_status` (read-only), `spend_freely_until`, `use_only`,
+`use_all_accounts`, `keep_to_pace` and `stop_below`. They write exactly what
+the page and CLI write (`usage_controller/settings.py`), wait for the
+controller's next run and report the result, including how much of the week
+a spend-until leaves to use. They never return credentials, auth file names or
+e-mail addresses.
+
+- Enable it with `CLIPROXY_MCP=1` in the settings file and rerun
+  `scripts/install.sh` (`cliproxy-usage-mcp.service`). It listens on
+  `CLIPROXY_MCP_HOST:CLIPROXY_MCP_PORT`, default `127.0.0.1:8318`.
+- It has no login of its own: whoever reaches it can change these settings.
+  Keep it on loopback and publish it only to your own devices. With Tailscale
+  Serve, mount it on the proxy's existing port, for example
+  `tailscale serve --bg --https=8451 --set-path /usage-mcp http://127.0.0.1:8318`,
+  so the tailnet policy for that port decides who reaches it. Browser
+  requests (an `Origin` header) are refused.
+- Add it to each agent once, at user level, so every project has it:
+  `claude mcp add --scope user --transport http cliproxy-usage URL` (with
+  `CLAUDE_CONFIG_DIR` for each extra Claude home) and
+  `codex mcp add cliproxy-usage --url URL` (with `CODEX_HOME` for each Codex
+  home). URL is `http://127.0.0.1:8318/mcp` on the proxy host and the
+  published address elsewhere.
 
 ## Home Assistant (optional): sensors, widgets and phone notifications
 

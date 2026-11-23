@@ -1,0 +1,373 @@
+"""MCP server: let an agent read usage and change account settings by request.
+
+Streamable HTTP transport (JSON responses, no server-initiated stream), stdlib
+only. One POST endpoint on any path; JSON-RPC 2.0 requests, batches and
+notifications. It exposes a few fixed tools that read the status file and
+write the same settings the Usage routing page and CLI write (settings.py):
+it never returns credentials, auth file names or e-mail addresses.
+
+Run on loopback (`cliproxy-usage mcp`) and publish it to your own devices
+only, for example with Tailscale Serve on a port your tailnet policy limits
+to them. Requests carrying an Origin header (browsers) are refused.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import localtime
+from . import policy as policy_mod
+from . import settings, status_page
+
+PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+SERVER = {"name": "cliproxy-usage", "version": "1.0.0"}
+WRITE_LOCK = threading.Lock()
+APPLY_WAIT_SECONDS = 20
+
+
+def _zone() -> str:
+    return localtime.LOCAL.key
+
+
+def _load_policy() -> dict:
+    from .cli import load_policy          # dashboard values overlaid, as the CLI uses
+    return load_policy("limit")[0]
+
+
+def _status() -> dict:
+    return json.loads(status_page.STATUS_PATH.read_text())
+
+
+def _wait_applied(before: str | None) -> bool:
+    """Wait for the controller's next run (the settings save starts one)."""
+    deadline = time.monotonic() + APPLY_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            if _status().get("at") != before:
+                return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def _status_at() -> str | None:
+    try:
+        return _status().get("at")
+    except (OSError, ValueError):
+        return None
+
+
+def _window_text(acct: dict, key: str, label: str) -> str:
+    pct = acct.get(f"{key}_pct")
+    if pct is None:
+        return f"{label} no data"
+    text = f"{label} {pct:.0f}% left"
+    if acct.get(f"{key}_at"):
+        text += f" (resets {acct[f'{key}_at']}{', ' + acct[f'{key}_in'] if acct.get(f'{key}_in') else ''})"
+    pace = (acct.get(f"{key}_pace") or {}).get("label")
+    if pace:
+        text += f"; {pace.split(':')[0].lower()}"
+    return text
+
+
+def status_text(status: dict | None = None) -> str:
+    status = status or _status()
+    lines = [f"Usage checked {status.get('updated') or status.get('at')}; times are {_zone()}."]
+    for prov in status.get("providers", []):
+        only = prov.get("only") or {}
+        head = f"\n{prov['name'].capitalize()}: new conversations start on {prov.get('preferred', '-')}"
+        if only.get("account"):
+            end = {"time": f"until {only.get('until_text')}", "used-up": "until it is used up"}.get(
+                only.get("mode"), "until switched off")
+            head += f"; use only {only['account']} {end}"
+        lines.append(head + ".")
+        for acct in prov.get("accounts", []):
+            state = ("paused: " + "; ".join(acct.get("reasons") or ["at its limit"])) if acct.get("stopped") \
+                else "off (" + (acct.get("access") or "turned off") + ")" if not acct.get("enabled") else "in use"
+            parts = [_window_text(acct, "five", "5h"), _window_text(acct, "week", "week")]
+            if acct.get("limit"):
+                parts.append(f"limits: {acct['limit']}")
+            lines.append(f"- {acct['account']} [{state}]: " + "; ".join(parts))
+    return "\n".join(lines)
+
+
+def _account_row(alias: str) -> dict | None:
+    for prov in _status().get("providers", []):
+        for acct in prov.get("accounts", []):
+            if acct.get("account") == alias:
+                return acct
+    return None
+
+
+def spend_budget(alias: str, until_iso: str, policy: dict) -> str:
+    """How much of the week can be used before the target, from the last reading."""
+    acct = _account_row(alias)
+    if not acct or acct.get("week_pct") is None or not acct.get("week_reset_iso"):
+        return ""
+    target = datetime.fromisoformat(until_iso)
+    reset = datetime.fromisoformat(acct["week_reset_iso"])
+    tolerance = policy_mod.window_settings(policy["limits"][alias], "weekly")["pace_tolerance_pct"]
+    if reset <= target:
+        return f" Its week resets before then ({acct.get('week_at')}), so all {acct['week_pct']:.0f}% left can be used."
+    floor = (reset - target).total_seconds() / policy_mod.WINDOW_SECONDS["weekly"] * 100 - tolerance
+    budget = acct["week_pct"] - floor
+    if budget <= 0:
+        return (f" It is already past that point ({acct['week_pct']:.0f}% left, {floor:.0f}% must be left), "
+                "so it stays paused until time catches up.")
+    return f" About {budget:.0f}% of its week can be used before then ({acct['week_pct']:.0f}% left now, {floor:.0f}% kept)."
+
+
+# --- tools -----------------------------------------------------------------
+
+def _window(value) -> str:
+    value = (value or "weekly").replace("-", "_").lower()
+    value = {"week": "weekly", "5h": "five_hour", "five": "five_hour", "5_hour": "five_hour"}.get(value, value)
+    if value not in policy_mod.WINDOWS:
+        raise ValueError("window is weekly or five_hour")
+    return value
+
+
+def tool_usage_status(args: dict) -> str:
+    return status_text()
+
+
+def tool_spend_freely_until(args: dict) -> str:
+    alias, window = args["account"], _window(args.get("window"))
+    with WRITE_LOCK:
+        policy = _load_policy()
+        until = settings.until_value(str(args.get("time", "")))
+        before = _status_at()
+        settings.apply_limit(policy, alias, window, {"pace_until": until})
+    applied = _wait_applied(before)
+    if not until:
+        return f"{alias}: spend freely switched off for the {window.replace('_', '-')} window." + \
+            ("" if applied else " (Saved; the controller has not run yet.)")
+    at = datetime.fromisoformat(until).astimezone(localtime.LOCAL)
+    tolerance = policy_mod.window_settings(policy["limits"][alias], window)["pace_tolerance_pct"]
+    text = (f"{alias} may use as much as it likes until {at:%a %H:%M} ({_zone()}), staying within "
+            f"{tolerance} points of even {window.replace('_', '-')} pace at that time; afterwards Keep to pace "
+            "applies as set.")
+    if window == "weekly":
+        text += spend_budget(alias, until, policy)
+    return text + ("" if applied else " (Saved; the controller has not run yet.)")
+
+
+def tool_keep_to_pace(args: dict) -> str:
+    alias, window = args["account"], _window(args.get("window"))
+    changes = {"pace": bool(args.get("on", True))}
+    if args.get("points") is not None:
+        points = args["points"]
+        if isinstance(points, bool) or not isinstance(points, int) or not 0 <= points <= 100:
+            raise ValueError("points is a whole number 0-100")
+        changes["pace_tolerance_pct"] = points
+    with WRITE_LOCK:
+        policy = _load_policy()
+        before = _status_at()
+        settings.apply_limit(policy, alias, window, changes)
+    _wait_applied(before)
+    cfg = policy_mod.window_settings(policy["limits"][alias], window)
+    state = f"on, at most {cfg['pace_tolerance_pct']} points over even pace" if cfg["pace"] else "off"
+    return f"{alias}: keep to pace ({window.replace('_', '-')}) {state}."
+
+
+def tool_stop_below(args: dict) -> str:
+    alias, window = args["account"], _window(args.get("window"))
+    percent = args.get("percent")
+    if percent is None:
+        changes = {"enabled": False}
+    elif isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 100:
+        raise ValueError("percent is a whole number 0-100, or null to switch the floor off")
+    else:
+        changes = {"enabled": True, "min_remaining_pct": percent}
+    with WRITE_LOCK:
+        policy = _load_policy()
+        before = _status_at()
+        settings.apply_limit(policy, alias, window, changes)
+    _wait_applied(before)
+    return f"{alias}: " + (f"stops below {percent}% left" if percent is not None else "no fixed floor") + \
+        f" in the {window.replace('_', '-')} window."
+
+
+def tool_use_only(args: dict) -> str:
+    alias = args["account"]
+    with WRITE_LOCK:
+        policy = _load_policy()
+        until = settings.only_until(str(args.get("until") or ""))
+        before = _status_at()
+        provider = settings.set_only(policy, alias, until)
+    applied = _wait_applied(before)
+    text = settings.only_text(policy, provider) + "; the other accounts of that provider are paused."
+    acct = _account_row(alias)
+    if acct and (acct.get("stopped") or not acct.get("enabled")):
+        text += f" Note: {alias} itself is paused right now ({'; '.join(acct.get('reasons') or ['off'])})."
+    return text + ("" if applied else " (Saved; the controller has not run yet.)")
+
+
+def tool_use_all_accounts(args: dict) -> str:
+    target = args.get("provider") or ""
+    with WRITE_LOCK:
+        policy = _load_policy()
+        targets = [target] if target else [p for p in policy["providers"]
+                                            if (policy.get("only") or {}).get(p, {}).get("account")]
+        before = _status_at()
+        for item in targets:
+            settings.clear_only(policy, item)
+    if not targets:
+        return "Use only was already off: every account is in use."
+    _wait_applied(before)
+    return f"Use only switched off for {', '.join(targets)}: every account is in use again."
+
+
+ACCOUNT = {"type": "string", "description": "Account alias as shown by usage_status, e.g. claude-john."}
+WINDOW = {"type": "string", "enum": ["weekly", "five_hour"], "default": "weekly",
+          "description": "Usage window; weekly unless the user means the 5-hour window."}
+
+
+def tools() -> list[dict]:
+    zone = _zone()
+    return [
+        {"name": "usage_status", "handler": tool_usage_status,
+         "description": "Show every account's usage left (5-hour and weekly), reset times, pace, limits, which "
+                        "account new conversations start on, and any Use only setting. Read this before changing "
+                        "settings when the account or the effect is unclear.",
+         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+         "annotations": {"readOnlyHint": True}},
+        {"name": "spend_freely_until", "handler": tool_spend_freely_until,
+         "description": "Let an account use as much as it likes until a time, as long as it is back on even pace "
+                        "(within its pace points, 5 by default) when that time comes; after it, Keep to pace applies "
+                        f"as set. Use for 'use claude-john as much as you like until 7'. Times are {zone}: HH:MM "
+                        "means its next occurrence; an ISO time with offset is also accepted; 'off' removes it.",
+         "inputSchema": {"type": "object", "required": ["account", "time"], "additionalProperties": False,
+                         "properties": {"account": ACCOUNT, "window": WINDOW,
+                                        "time": {"type": "string", "description": "HH:MM, ISO time, or off."}}}},
+        {"name": "use_only", "handler": tool_use_only,
+         "description": "Use only this account for its provider: its other accounts are paused and resumed when "
+                        f"this ends. until: empty (until switched off), 'used-up' (until this account is used up "
+                        f"or stopped by its own limits, then the others take over), or a time (HH:MM in {zone}, "
+                        "or ISO). Combine with spend_freely_until for 'use only john freely until 7'.",
+         "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
+                         "properties": {"account": ACCOUNT,
+                                        "until": {"type": "string", "description": "'', 'used-up', HH:MM or ISO time."}}}},
+        {"name": "use_all_accounts", "handler": tool_use_all_accounts,
+         "description": "Switch Use only off so every account is used again; for one provider (claude, codex) "
+                        "or, without one, for all.",
+         "inputSchema": {"type": "object", "additionalProperties": False,
+                         "properties": {"provider": {"type": "string", "description": "claude or codex; optional."}}}},
+        {"name": "keep_to_pace", "handler": tool_keep_to_pace,
+         "description": "Switch Keep to pace on or off for an account's window: while on, the account is paused "
+                        "whenever it has used more than `points` (default 5) more of the window than the time gone "
+                        "by, and resumed as soon as time catches up. `points` also sets how far over pace "
+                        "spend_freely_until may end.",
+         "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
+                         "properties": {"account": ACCOUNT, "window": WINDOW,
+                                        "on": {"type": "boolean", "default": True},
+                                        "points": {"type": "integer", "minimum": 0, "maximum": 100}}}},
+        {"name": "stop_below", "handler": tool_stop_below,
+         "description": "Set a fixed floor: pause an account while less than `percent` of the window is left "
+                        "(resumed after the reset). percent null switches the floor off.",
+         "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
+                         "properties": {"account": ACCOUNT, "window": WINDOW,
+                                        "percent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}},
+    ]
+
+
+# --- JSON-RPC ----------------------------------------------------------------
+
+def _result(id_, result):
+    return {"jsonrpc": "2.0", "id": id_, "result": result}
+
+
+def _error(id_, code, message):
+    return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
+
+
+def handle(message: dict) -> dict | None:
+    """One JSON-RPC message -> its response (None for a notification)."""
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "method" not in message:
+        return _error(message.get("id") if isinstance(message, dict) else None, -32600, "invalid request")
+    method, id_, params = message["method"], message.get("id"), message.get("params") or {}
+    if "id" not in message:
+        return None                              # notifications/initialized and the like
+    if method == "initialize":
+        asked = params.get("protocolVersion")
+        return _result(id_, {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[1],
+                             "capabilities": {"tools": {"listChanged": False}}, "serverInfo": SERVER,
+                             "instructions": "Account usage routing for the CLIProxyAPI subscription pool. Use "
+                                             "usage_status to see accounts, then the setting tools to do what the "
+                                             f"user asks. Times are {_zone()}."})
+    if method == "ping":
+        return _result(id_, {})
+    if method == "tools/list":
+        return _result(id_, {"tools": [{k: v for k, v in t.items() if k != "handler"} for t in tools()]})
+    if method == "tools/call":
+        tool = next((t for t in tools() if t["name"] == params.get("name")), None)
+        if tool is None:
+            return _error(id_, -32602, f"unknown tool {params.get('name')}")
+        try:
+            text, failed = tool["handler"](params.get("arguments") or {}), False
+        except KeyError as exc:
+            text, failed = f"missing argument {exc.args[0]}", True
+        except (ValueError, OSError) as exc:
+            text, failed = str(exc), True
+        except Exception as exc:                 # Management API errors and the like
+            text, failed = f"{type(exc).__name__}: {exc}", True
+        return _result(id_, {"content": [{"type": "text", "text": text}], "isError": failed})
+    return _error(id_, -32601, f"method not found: {method}")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "cliproxy-usage-mcp"
+
+    def _send(self, code: int, body: bytes = b"", kind: str = "application/json") -> None:
+        self.send_response(code)
+        if body:
+            self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def do_POST(self):
+        if self.headers.get("Origin"):
+            return self._send(403, b'{"error":"browser requests are not accepted"}')
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= 1_000_000:
+                raise ValueError
+            payload = json.loads(self.rfile.read(length))
+        except ValueError:
+            return self._send(400, json.dumps(_error(None, -32700, "parse error")).encode())
+        if isinstance(payload, list):
+            replies = [r for r in (handle(m) for m in payload) if r is not None]
+            out = replies or None
+        else:
+            out = handle(payload)
+        if out is None:
+            return self._send(202)
+        self._send(200, json.dumps(out).encode())
+
+    def do_GET(self):
+        self.send_response(405)
+        self.send_header("Allow", "POST")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_DELETE(self):
+        self._send(405)
+
+    def log_message(self, fmt, *args):          # journal: method and status only
+        pass
+
+
+def serve(host: str | None = None, port: int | None = None) -> None:
+    host = host or os.environ.get("CLIPROXY_MCP_HOST", "127.0.0.1")
+    port = port or int(os.environ.get("CLIPROXY_MCP_PORT", "8318"))
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    print(f"cliproxy-usage MCP on http://{host}:{port}/ ({datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC)", flush=True)
+    httpd.serve_forever()

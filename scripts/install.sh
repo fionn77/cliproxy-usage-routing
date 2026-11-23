@@ -46,6 +46,13 @@ systemctl --user enable --now cliproxy-usage.timer
 systemctl --user restart cliproxy-usage.timer
 systemctl --user enable cliproxy-usage.path
 systemctl --user restart cliproxy-usage.path
+# MCP endpoint for agents: only when CLIPROXY_MCP=1 (see README, "MCP server").
+if [ "$(setting CLIPROXY_MCP 0)" = 1 ]; then
+    systemctl --user enable cliproxy-usage-mcp.service
+    systemctl --user restart cliproxy-usage-mcp.service
+else
+    systemctl --user disable --now cliproxy-usage-mcp.service 2>/dev/null || true
+fi
 # Home Assistant mirror: only once its broker is configured (see README).
 if [ -n "$(setting CLIPROXY_MQTT_HOST '')" ]; then
     systemctl --user enable cliproxy-usage-ha.path

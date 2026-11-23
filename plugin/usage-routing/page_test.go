@@ -181,6 +181,25 @@ func TestRegisterDeclaresFieldsAndPage(t *testing.T) {
 	}
 }
 
+func TestUseOnlyBannerAndPicker(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	only := onlyView{Field: "only_claude", UntilField: "only_claude_until", Account: "claude-john", Mode: "time",
+		Until: "2026-10-16T07:00+00:00", UntilText: "Fri 07:00"}
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano), Providers: []provider{{Name: "claude", Only: only,
+		Accounts: []account{{Account: "claude-john", Enabled: true}, {Account: "claude-gmail", Stopped: true, OnlyHeld: true,
+			Reasons: []string{"use only claude-john"}}}}}})
+	out := string(render(loadStatus(path, now)))
+	for _, want := range []string{"Only <b>claude-john</b> is used until", `data-field="only_claude" data-until-field="only_claude_until"`,
+		"Use all accounts", `data-account="claude-gmail" data-field="only_claude"`, "Paused while another account is used only"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	if strings.Contains(out, `<form class="only" data-account="claude-john"`) {
+		t.Fatal("the account already used only offers itself again")
+	}
+}
+
 func TestLimitFieldsFollowTheController(t *testing.T) {
 	path := writeStatus(t, status{LimitFields: []limitField{{"claude-work", "limit_claude_work", "limit_claude_work_pct", "limit_claude_work_pace", "limit_claude_work_pace_pct", "limit_claude_work_pace_until"}}})
 	got := fields(path)

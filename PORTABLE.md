@@ -62,6 +62,8 @@ confirmed on a fresh install.
 - `cliproxy-usage.path` → `cliproxy-usage-settings.service` on a settings save.
 - `cliproxy-usage-ha.path` → `cliproxy-usage-ha.service` on a status write
   (enabled only when `CLIPROXY_MQTT_HOST` is set).
+- `cliproxy-usage-mcp.service`: the MCP endpoint (enabled only when
+  `CLIPROXY_MCP=1`); needs the management key like the controller.
 
 ## 6. Secrets
 
@@ -103,6 +105,8 @@ confirmed on a fresh install.
 | `CLIPROXY_STATUS_URL` | none | HA card link, notification tap target, discovery origin |
 | `CLIPROXY_MQTT_HOST` / `_PORT` / `_USER` | none / 1883 / `cliproxy-usage` | HA mirror |
 | `HASS_URL` | `http://127.0.0.1:8123` | HA setup script |
+| `CLIPROXY_MCP` | `0` | `install.sh` enables `cliproxy-usage-mcp.service` when `1` |
+| `CLIPROXY_MCP_HOST` / `_PORT` | `127.0.0.1` / `8318` | MCP endpoint (publish it yourself, e.g. Tailscale Serve) |
 
 Setup hooks (schedule registries, monitoring) go in an untracked
 `local/install-hook.sh`.
@@ -125,6 +129,13 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   by `install.sh`.
 
 ## Change log (portability-relevant)
+
+- 2026-11-23: Optional MCP endpoint (`cliproxy-usage mcp`,
+  `cliproxy-usage-mcp.service`, settings `CLIPROXY_MCP`, `CLIPROXY_MCP_HOST`,
+  `CLIPROXY_MCP_PORT`), stdlib only, loopback by default and without its own
+  login: publishing it is the setup's choice. New dashboard fields
+  `only_<provider>[_until]` (Use only, plugin 1.23.0) and per-window
+  `_pace_pct` / `_pace_until` (plugin 1.22.0).
 
 - 2026-11-19: Limit reply also for real exhaustion (plugin 1.20.0): a window at
   100% used with the proxy's cooldown set counts as held back. Accounts with

@@ -1,0 +1,15 @@
+[Unit]
+Description=CLIProxyAPI usage routing MCP endpoint for agents (loopback; published with Tailscale Serve)
+After=network-online.target
+
+[Service]
+Type=simple
+# Settings and secrets: see bin/cliproxy-usage (settings file, agent-secret).
+# Port: CLIPROXY_MCP_PORT in the settings file (default 8318).
+ExecStart=/usr/bin/python3 -I @ROOT@/bin/cliproxy-usage mcp
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target

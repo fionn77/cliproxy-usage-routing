@@ -58,7 +58,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.22.0"
+	version              = "1.23.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -85,6 +85,10 @@ var configFields = []configField{
 	{"weekly_choice_codex", "string", "Your weekly order for Codex " + orderHelp},
 	{"order_mode_claude", "string", "How your Claude order is followed" + modeHelp},
 	{"order_mode_codex", "string", "How your Codex order is followed" + modeHelp},
+	{"only_claude", "string", "Use only this Claude account (alias; empty for off): the controller stops the other Claude accounts and turns them back on when this ends."},
+	{"only_claude_until", "string", "Use only (Claude) ends: empty (when switched off), used-up (when that account is stopped by its limits or a window is used up) or an ISO time. Cleared when it ends."},
+	{"only_codex", "string", "Use only this Codex account (alias; empty for off): the controller stops the other Codex accounts and turns them back on when this ends."},
+	{"only_codex_until", "string", "Use only (Codex) ends: empty (when switched off), used-up (when that account is stopped by its limits or a window is used up) or an ISO time. Cleared when it ends."},
 	{"expiring_weekly_first", "boolean", "Automatic order: prefer accounts whose unused weekly allowance expires soonest."},
 	{"five_hour_headroom", "boolean", "Avoid starting conversations on accounts with little 5-hour allowance left."},
 	{"five_hour_min_remaining_pct", "integer", "Five-hour headroom: minimum % of the 5-hour window that must be left."},

@@ -41,6 +41,11 @@ DEFAULTS = {
     # up or cooling is skipped) or "preferred" (an account whose weekly
     # allowance would otherwise expire unused goes first; scoring.py).
     "order_mode": {"claude": "strict", "codex": "strict"},
+    # Use only one account of a provider: the controller stops its other
+    # accounts (and resumes them when this ends). until: "" (until switched
+    # off), "used-up" (until that account is stopped by its limits or a window
+    # is used up) or an ISO time. The controller clears it when it ends.
+    "only": {"claude": {"account": "", "until": ""}, "codex": {"account": "", "until": ""}},
     # Preferred mode: switch when the forecast leaves waste_pct % of an
     # account's week unused, stay until under keep_pct; needs
     # min_history_hours of recorded use, averaged over history_days.
@@ -122,6 +127,10 @@ DASHBOARD_FIELDS = {
     "weekly_choice_codex": ("weekly_choice", "codex"),
     "order_mode_claude": ("order_mode", "claude"),
     "order_mode_codex": ("order_mode", "codex"),
+    "only_claude": ("only", "claude", "account"),
+    "only_claude_until": ("only", "claude", "until"),
+    "only_codex": ("only", "codex", "account"),
+    "only_codex_until": ("only", "codex", "until"),
     "expiring_weekly_first": ("rules", "expiring_weekly_first", "enabled"),
     "five_hour_headroom": ("rules", "five_hour_headroom", "enabled"),
     "five_hour_min_remaining_pct": ("rules", "five_hour_headroom", "min_remaining_pct"),
@@ -173,6 +182,31 @@ def parse_time(value) -> datetime | None:
     except ValueError:
         return None
     return at if at.tzinfo else None
+
+
+ONLY_USED_UP = "used-up"
+
+
+def provider_aliases(policy: dict, provider: str) -> list[str]:
+    """A provider's account aliases: those whose auth file name starts with the
+    provider (the proxy names them so); every alias when none does."""
+    aliases = policy.get("aliases", {})
+    return [a for a, name in aliases.items() if str(name).startswith(provider + "-")] or list(aliases)
+
+
+def only_rule(policy: dict, provider: str, now: datetime) -> dict | None:
+    """The provider's active Use only setting: {"account", "until": datetime|None,
+    "used_up": bool}; None when off or its time has passed."""
+    cfg = (policy.get("only") or {}).get(provider) or {}
+    alias, until = cfg.get("account") or "", cfg.get("until") or ""
+    if not alias or not policy.get("enabled", True):
+        return None
+    if until == ONLY_USED_UP:
+        return {"account": alias, "until": None, "used_up": True}
+    at = parse_time(until) if until else None
+    if until and (at is None or at <= now):
+        return None
+    return {"account": alias, "until": at, "used_up": False}
 
 
 def pace_target(cfg: dict, now: datetime) -> datetime | None:
@@ -293,6 +327,13 @@ def _coerce(field: str, value):
         if field == "usage_refresh_seconds":
             return int(value) if value in (0, 1, 15, 30, 60, 120, 300) else None
         return int(value) if 0 <= value <= 9_000_000_000_000_000 else None
+    if field.startswith("only_"):
+        if field.endswith("_until"):
+            if value in ("", ONLY_USED_UP):
+                return value
+            at = parse_time(value)
+            return at.isoformat(timespec="minutes") if at else None
+        return value.strip() if isinstance(value, str) else None
     if field.endswith("_pace_until"):
         if value == "":
             return ""
@@ -314,6 +355,8 @@ def apply_dashboard(policy: dict, values: dict | None) -> list[str]:
             continue
         value = _coerce(field, values[field])
         if path[0] in ORDERS and value and any(a not in policy["aliases"] for a in split_order(value)):
+            value = None
+        if path[0] == "only" and path[2] == "account" and value and value not in provider_aliases(policy, path[1]):
             value = None
         if value is None:
             ignored.append(field)
@@ -401,6 +444,13 @@ def validate(policy: dict) -> None:
     for provider, mode in policy.get("order_mode", {}).items():
         if provider not in policy["providers"] or mode not in ORDER_MODES:
             raise ValueError(f"order_mode.{provider} must be strict or preferred")
+    for provider, cfg in policy.get("only", {}).items():
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("account"), str) \
+                or (cfg["account"] and cfg["account"] not in policy["aliases"]):
+            raise ValueError(f"only.{provider}.account must be an account alias, or empty")
+        until = cfg.get("until")
+        if until not in ("", ONLY_USED_UP) and parse_time(until) is None:
+            raise ValueError(f"only.{provider}.until must be empty, used-up or an ISO time with a zone")
     plan = policy.get("preferred_order", {})
     for key in ("min_history_hours", "waste_pct", "keep_pct", "history_days"):
         if isinstance(plan.get(key), bool) or not isinstance(plan.get(key), (int, float)) or plan[key] < 0:

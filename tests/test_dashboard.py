@@ -246,6 +246,24 @@ class LoadPolicy(unittest.TestCase):
         self.assertEqual(p["limits"]["claude-work"]["weekly"]["pace_tolerance_pct"], 12)
         policy_mod.validate(p)
 
+    def test_only_command_and_dashboard_fields(self):
+        p = sample_policy()
+        p["aliases"] = {"claude-work": "claude-work.json", "codex-plus": "codex-plus.json"}
+        fake = FakeMgmt({})
+        with mock.patch.object(cli, "Management", lambda **kw: fake):
+            cli.cmd_only(cli.build_parser().parse_args(["only", "claude-work", "until", "used", "up"]), p)
+            self.assertEqual(fake.patches[-1], ("usage-routing", {"only_claude": "claude-work",
+                                                                 "only_claude_until": "used-up"}))
+            cli.cmd_only(cli.build_parser().parse_args(["only", "off"]), p)
+            self.assertEqual(fake.patches[-1], ("usage-routing", {"only_claude": "", "only_claude_until": ""}))
+            with self.assertRaises(ValueError):
+                cli.cmd_only(cli.build_parser().parse_args(["only", "nobody"]), p)
+        ignored = policy_mod.apply_dashboard(p, {"only_codex": "claude-work", "only_claude": "claude-work",
+                                                 "only_claude_until": "2030-01-01T07:00:00Z"})
+        self.assertEqual(ignored, ["only_codex"])                   # not a Codex account
+        self.assertEqual(p["only"]["claude"], {"account": "claude-work", "until": "2030-01-01T07:00+00:00"})
+        policy_mod.validate(p)
+
     def test_until_value(self):
         from datetime import datetime, timezone
         from usage_controller import localtime

@@ -1,0 +1,137 @@
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+from usage_controller import mcp_server, settings
+from tests.fixtures import sample_policy
+
+STATUS = {
+    "at": "2026-11-23T22:00:00+00:00", "updated": "Mon 23:00",
+    "providers": [{
+        "name": "claude", "preferred": "claude-work",
+        "only": {"account": "", "mode": ""},
+        "accounts": [
+            {"account": "claude-work", "enabled": True, "stopped": False, "limit": "week pace +5",
+             "five_pct": 80.0, "five_at": "Tue 01:00", "five_in": "in 2.0h",
+             "week_pct": 60.0, "week_at": "Thu 22:00", "week_in": "in 72.0h",
+             "week_reset_iso": "2026-11-26T22:00:00+00:00",
+             "five_pace": {"state": "under", "label": "Under pace: 20.0% used"},
+             "week_pace": {"state": "ahead", "label": "Over pace: 40.0% used"}, "reasons": []},
+            {"account": "claude-gmail", "enabled": False, "stopped": True, "reasons": ["use only claude-work"],
+             "five_pct": None, "week_pct": 30.0},
+        ]}],
+}
+
+
+def call(name, arguments=None, id_=1):
+    return mcp_server.handle({"jsonrpc": "2.0", "id": id_, "method": "tools/call",
+                              "params": {"name": name, "arguments": arguments or {}}})
+
+
+class Protocol(unittest.TestCase):
+    def test_initialize_and_list(self):
+        reply = mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                   "params": {"protocolVersion": "2025-06-18", "capabilities": {}}})
+        self.assertEqual(reply["result"]["protocolVersion"], "2025-06-18")
+        self.assertIn("tools", reply["result"]["capabilities"])
+        odd = mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "initialize",
+                                 "params": {"protocolVersion": "1999-01-01"}})
+        self.assertIn(odd["result"]["protocolVersion"], mcp_server.PROTOCOLS)
+        self.assertIsNone(mcp_server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        names = [t["name"] for t in mcp_server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+                 ["result"]["tools"]]
+        self.assertEqual(names, ["usage_status", "spend_freely_until", "use_only", "use_all_accounts",
+                                 "keep_to_pace", "stop_below"])
+        self.assertEqual(mcp_server.handle({"jsonrpc": "2.0", "id": 4, "method": "nope"})["error"]["code"], -32601)
+        self.assertEqual(call("nope")["error"]["code"], -32602)
+
+
+class Tools(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = Path(self.tmp.name) / "status.json"
+        path.write_text(json.dumps(STATUS))
+        for patcher in (mock.patch.object(mcp_server.status_page, "STATUS_PATH", path),
+                        mock.patch.object(mcp_server, "_wait_applied", lambda before: True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.policy = sample_policy()
+        self.policy["aliases"] = {"claude-work": "claude-work.json", "claude-gmail": "claude-gmail.json"}
+        self.policy["limits"]["claude-gmail"] = {"enabled": False, "min_remaining_pct": 15}
+        p = mock.patch.object(mcp_server, "_load_policy", lambda: self.policy)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def text(self, reply):
+        self.assertFalse(reply["result"]["isError"], reply)
+        return reply["result"]["content"][0]["text"]
+
+    def test_status_lists_accounts_without_file_names(self):
+        text = self.text(call("usage_status"))
+        self.assertIn("claude-work [in use]: 5h 80% left (resets Tue 01:00, in 2.0h); under pace", text)
+        self.assertIn("claude-gmail [paused: use only claude-work]", text)
+        self.assertNotIn(".json", text)
+
+    def test_use_only_writes_the_dashboard(self):
+        with mock.patch.object(settings, "Management") as mgmt:
+            text = self.text(call("use_only", {"account": "claude-work", "until": "used-up"}))
+        mgmt.return_value.patch_plugin_config.assert_called_once_with(
+            "usage-routing", {"only_claude": "claude-work", "only_claude_until": "used-up"})
+        self.assertIn("only claude-work, until it is used up", text)
+        with mock.patch.object(settings, "Management") as mgmt:
+            self.text(call("use_all_accounts"))
+        mgmt.return_value.patch_plugin_config.assert_called_once_with(
+            "usage-routing", {"only_claude": "", "only_claude_until": ""})
+
+    def test_spend_freely_until_reports_a_budget(self):
+        with mock.patch.object(settings, "Management") as mgmt, \
+                mock.patch.object(settings, "until_value", lambda text: "2026-11-24T06:00+00:00"):
+            text = self.text(call("spend_freely_until", {"account": "claude-work", "time": "07:00"}))
+        values = mgmt.return_value.patch_plugin_config.call_args.args[1]
+        self.assertEqual(values, {"limit_claude_work_weekly_pace_until": "2026-11-24T06:00+00:00"})
+        # 64 h before the reset: 38.1% of the week to run, minus 5 = 33.1% kept; 60% left -> about 27%.
+        self.assertIn("About 27% of its week can be used before then", text)
+
+    def test_bad_input_is_a_tool_error(self):
+        reply = call("keep_to_pace", {"account": "claude-work", "points": 500})
+        self.assertTrue(reply["result"]["isError"])
+        reply = call("stop_below", {"account": "nobody", "percent": 10})
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("unknown account", reply["result"]["content"][0]["text"])
+        self.assertTrue(call("use_only", {})["result"]["isError"])
+
+
+class Http(unittest.TestCase):
+    def setUp(self):
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), mcp_server.Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/mcp"
+
+    def post(self, body, headers=None):
+        req = urllib.request.Request(self.url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "Accept": "application/json, text/event-stream", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def test_post_ping_notification_and_origin(self):
+        status, body = self.post({"jsonrpc": "2.0", "id": 7, "method": "ping"})
+        self.assertEqual((status, json.loads(body)), (200, {"jsonrpc": "2.0", "id": 7, "result": {}}))
+        self.assertEqual(self.post({"jsonrpc": "2.0", "method": "notifications/initialized"})[0], 202)
+        self.assertEqual(self.post({"jsonrpc": "2.0", "id": 8, "method": "ping"},
+                                   {"Origin": "https://evil.example"})[0], 403)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(self.url, timeout=5)
+        self.assertEqual(ctx.exception.code, 405)

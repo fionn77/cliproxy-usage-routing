@@ -88,6 +88,18 @@ type provider struct {
 	Orders            []orderList `json:"orders"`
 	ResetWatch        *watchView  `json:"reset_watch"`
 	LimitBlock        *limitBlock `json:"limit_block"`
+	Only              onlyView    `json:"only"`
+}
+
+// onlyView is a provider's Use only setting: Account empty while it is off;
+// Mode open (until switched off), used-up or time.
+type onlyView struct {
+	Field      string `json:"field"`
+	UntilField string `json:"until_field"`
+	Account    string `json:"account"`
+	Mode       string `json:"mode"`
+	Until      string `json:"until"`
+	UntilText  string `json:"until_text"`
 }
 
 // watchView is a provider's reset watch line, shown only for what is still to
@@ -134,6 +146,7 @@ type account struct {
 	Preferred bool         `json:"preferred"`
 	Enabled   bool         `json:"enabled"`
 	Stopped   bool         `json:"stopped"`
+	OnlyHeld  bool         `json:"only_held"`
 	Limit     string       `json:"limit"`
 	LimitPct  *float64     `json:"limit_pct"`
 	FiveLimit limitControl `json:"five_limit"`
@@ -318,7 +331,7 @@ var pending=null,busy=0,refreshing=false,timer=null,wired=new WeakMap(),revision
 var intervalSelect=document.getElementById('refresh-interval'),refreshNote=document.getElementById('refresh-note');
 var interval=Number(intervalSelect.dataset.seconds);
 intervalSelect.value=String(interval);intervalSelect.disabled=false;
-function editing(){return !!document.querySelector('form.limit[data-dirty=true],form.setting[data-dirty=true],form.rename:not([hidden])');}
+function editing(){return !!document.querySelector('form.limit[data-dirty=true],form.setting[data-dirty=true],form.rename:not([hidden]),details.only-pick[open]');}
 function canRefresh(confirmed){return !document.hidden&&!editing()&&!busy&&!drag&&keyForm.hidden&&!document.querySelector(confirmed?'input:focus':'input:focus,select:focus');}
 function nodeKey(n){return n.nodeType===1?(n.id||n.getAttribute('data-key')||''):'';}
 function sameNode(a,b){return a&&a.nodeType===b.nodeType&&a.nodeName===b.nodeName&&nodeKey(a)===nodeKey(b);}
@@ -392,6 +405,7 @@ function cap(t){return t.charAt(0).toUpperCase()+t.slice(1);}
 function describe(values){var f=Object.keys(values),m;
 if(f.length===2&&/^first_choice_/.test(f[0])&&/^weekly_choice_/.test(f[1])&&!values[f[0]]&&!values[f[1]]){return cap(f[0].slice(13))+': automatic order';}
 return f.map(function(k){
+if((m=/^only_(.+?)(_until)?$/.exec(k))){return cap(m[1])+': use only';}
 if((m=/^order_mode_(.+)$/.exec(k))){return cap(m[1])+' order: '+cap(String(values[k]));}
 if((m=/^first_choice_(.+)$/.exec(k))){return cap(m[1])+' 5-hour order';}
 if((m=/^weekly_choice_(.+)$/.exec(k))){return cap(m[1])+' weekly order';}
@@ -508,6 +522,15 @@ b.addEventListener('click',function(){b.disabled=true;save({enable_account_reque
 function wireEditors(){
 document.querySelectorAll('section.acct').forEach(wireRename);
 document.querySelectorAll('button.enable-btn').forEach(wireEnable);
+document.querySelectorAll('form.only').forEach(function(f){var sel=f.querySelector('select'),t=f.querySelector('input.only-time'),b=f.querySelector('button');
+sel.disabled=false;t.disabled=false;b.disabled=false;if(wired.has(f)){return;}wired.set(f,true);
+function sync(){t.hidden=sel.value!=='time';}sel.addEventListener('change',sync);sync();
+f.addEventListener('submit',function(e){e.preventDefault();var u='';if(sel.value==='used-up'){u='used-up';}
+else if(sel.value==='time'){if(!/^\d\d:\d\d$/.test(t.value)){say('Pick the time to use only this account until.',true);return;}
+var p=t.value.split(':'),d=new Date();d.setHours(Number(p[0]),Number(p[1]),0,0);if(d<=new Date()){d.setDate(d.getDate()+1);}u=d.toISOString();}
+var v={};v[f.dataset.field]=f.dataset.account;v[f.dataset.untilField]=u;f.closest('details').open=false;save(v);});});
+document.querySelectorAll('button.only-stop').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
+b.addEventListener('click',function(){var v={};v[b.dataset.field]='';v[b.dataset.untilField]='';save(v);});});
 document.querySelectorAll('button.banked-use').forEach(wireBanked);
 document.querySelectorAll('.olist').forEach(wireList);
 document.querySelectorAll('button.order-mode').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
@@ -754,6 +777,14 @@ form.limit :disabled{cursor:default;opacity:.7}
 form.limit .pace-limit{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:5px}
 form.limit .pace-limit small{color:var(--muted)}
 form.limit input[type=number].pace-pts{width:44px}
+.only-banner{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin:0 0 12px;padding:8px 12px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;background:var(--card);font-size:13px;color:var(--ink2)}
+.only-banner b{color:var(--ink)}
+details.only-pick{margin-top:10px;font-size:12.5px;color:var(--ink2)}
+details.only-pick summary{cursor:pointer;color:var(--muted);width:max-content}
+details.only-pick summary:hover{color:var(--ink)}
+form.only{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
+form.only select,form.only input{font:inherit;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:3px 6px}
+form.only .abtn{margin-left:auto}
 form.limit .until-limit{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 form.limit .until-limit small{color:var(--muted)}
 form.limit input[type=time]{padding:2px 6px;border:1px solid var(--control-border);border-radius:6px;background:var(--control);color:var(--ink);font:inherit;font-variant-numeric:tabular-nums}
@@ -832,9 +863,10 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 <main id="status-content"{{with .Status}} data-config="{{.ConfigJSON}}" data-pending-limits="{{.PendingLimitFields}}" data-poll-request="{{.UsageRefreshRequest}}" data-apply-errors="{{len .Errors}}"{{end}}>{{if .Problem}}<p class="warn">{{.Problem}}</p>{{else}}{{with .Status}}
 {{if $.Stale}}<p class="warn">The last run is more than 15 minutes old; the controller may be stopped.</p>{{end}}
 {{range .Errors}}<p class="warn">{{.}}</p>{{end}}
-{{range .Providers}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note">{{if .ManualOrder}}Your order <span class="seg" role="group" aria-label="How your order is followed"><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="strict" aria-pressed="{{ne .OrderMode "preferred"}}" aria-describedby="tip-strict-{{.Name}}" disabled>Strict</button><span class="tip" role="tooltip" id="tip-strict-{{.Name}}"><b>Strict:</b> follows your order exactly.<span class="eg">Example: {{.ExampleFirst}} takes every new conversation until it is under the 5-hour headroom, used up or cooling down. Then {{.ExampleOther}} takes over, and {{.ExampleFirst}} comes back when its 5-hour window resets. That holds even if {{.ExampleOther}}'s weekly allowance runs out unused.</span></span><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="preferred" aria-pressed="{{eq .OrderMode "preferred"}}" aria-describedby="tip-preferred-{{.Name}}" disabled>Preferred</button><span class="tip" role="tooltip" id="tip-preferred-{{.Name}}"><b>Preferred:</b> follows your order unless that would waste allowance.<span class="eg">Example: in a quiet week, {{.ExampleOther}} still has 29% left on Tuesday and its week ends Thursday. Following your order, part of that would expire unused, so {{.ExampleOther}} takes new conversations until the rest is forecast to be used, then {{.ExampleFirst}} again.</span><span class="eg">In a busy week, when everything gets used anyway, it works like Strict. It learns your usage for 3 days first.</span></span></span> · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16v4M17 18h4"/></svg>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
+{{range .Providers}}{{$prov := .}}<div data-key="provider-{{.Name}}"><div class="prov"><h2>{{.Name}}</h2><span class="sub">New conversations start on <b>{{.Preferred}}</b> · {{.Summary}}</span>{{if gt (len .Accounts) 1}}<span class="order-note">{{if .ManualOrder}}Your order <span class="seg" role="group" aria-label="How your order is followed"><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="strict" aria-pressed="{{ne .OrderMode "preferred"}}" aria-describedby="tip-strict-{{.Name}}" disabled>Strict</button><span class="tip" role="tooltip" id="tip-strict-{{.Name}}"><b>Strict:</b> follows your order exactly.<span class="eg">Example: {{.ExampleFirst}} takes every new conversation until it is under the 5-hour headroom, used up or cooling down. Then {{.ExampleOther}} takes over, and {{.ExampleFirst}} comes back when its 5-hour window resets. That holds even if {{.ExampleOther}}'s weekly allowance runs out unused.</span></span><button type="button" class="order-mode" data-mode-field="{{.OrderModeField}}" data-mode="preferred" aria-pressed="{{eq .OrderMode "preferred"}}" aria-describedby="tip-preferred-{{.Name}}" disabled>Preferred</button><span class="tip" role="tooltip" id="tip-preferred-{{.Name}}"><b>Preferred:</b> follows your order unless that would waste allowance.<span class="eg">Example: in a quiet week, {{.ExampleOther}} still has 29% left on Tuesday and its week ends Thursday. Following your order, part of that would expire unused, so {{.ExampleOther}} takes new conversations until the rest is forecast to be used, then {{.ExampleFirst}} again.</span><span class="eg">In a busy week, when everything gets used anyway, it works like Strict. It learns your usage for 3 days first.</span></span></span> · <button type="button" class="link order-reset" data-order-fields="{{.FirstChoiceField}},{{.WeeklyChoiceField}}" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16v4M17 18h4"/></svg>Use automatic order</button>{{else}}Automatic order · drag an account below to set yours{{end}}</span>{{end}}</div>
 {{with .ResetWatch}}{{if ne .State "quiet"}}<div class="watch {{.State}}" data-key="reset-watch"><svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><div class="wtext"><span class="wh">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "watchhead" .}}</a>{{else}}{{template "watchhead" .}}{{end}}</span>{{if or .Effect .Warning}} <span class="wd">{{with .Effect}}{{.}}{{end}}{{if .Expected}}, expected by {{template "time" (dict "ISO" .Expected "F" "moment" "Text" .ExpectedText)}} (<time class="left" datetime="{{.Expected}}" data-f="until">{{.Countdown}}</time>){{end}}{{if .Effect}}.{{end}}{{with .Warning}} {{.}}{{end}}</span>{{end}}</div>{{if .Sources}}<div class="wsrc">{{range .Sources}}<span class="src {{.State}}" title="{{.Name}}: {{.Title}}"><i aria-hidden="true"></i>{{.Name}}</span>{{end}}</div>{{end}}</div>{{end}}{{end}}
 {{if and (gt (len .Accounts) 1) .Orders}}<div class="orders" data-choices="{{join .Choices}}">{{range .Orders}}{{$label := .Label}}<div class="olist" data-key="order-{{.Field}}" data-order-field="{{.Field}}"><div class="otitle"><span>{{.Label}}</span><span class="hint" hidden>drag to reorder · drop onto a row to share it</span></div><div class="tiers">{{range $i, $t := .Tiers}}<div class="tier{{if gt (len $t) 1}} shared{{end}}" data-key="place-{{inc $i}}"><span class="place">{{inc $i}}</span><div class="chips">{{range $t}}<span class="chip{{if .Chosen}} chosen{{end}}" data-key="{{.Account}}" data-account="{{.Account}}" tabindex="0" role="button" aria-label="{{.Account}}, place {{inc $i}} in the {{$label}} order; drag or press the up and down arrow keys to move"{{if .Chosen}} title="New conversations start here"{{end}}><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{{.Account}}{{with .State}} <small>{{.}}</small>{{end}}</span>{{end}}</div></div>{{end}}</div></div>{{end}}</div>{{end}}
+{{with .Only}}{{if .Account}}<div class="only-banner" data-key="only"><span>Only <b>{{.Account}}</b> is used{{if eq .Mode "time"}} until {{template "time" (dict "ISO" .Until "F" "moment" "Text" .UntilText)}}{{else if eq .Mode "used-up"}} until it is used up{{else}} until you switch it off{{end}}; the other accounts are paused.</span><button type="button" class="abtn only-stop" data-field="{{.Field}}" data-until-field="{{.UntilField}}" disabled>Use all accounts</button></div>{{end}}{{end}}
 <div class="accts">{{range .Accounts}}
 <section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}"{{with .Enable}} data-enable-nonce="{{.Nonce}}" data-enable-result="{{.Result}}" data-enable-ok="{{.OK}}"{{end}}>
 <div class="head"><div class="name"{{if .Preferred}} title="Selected for new conversations"{{end}}>{{.Account}}</div><button type="button" class="rename-btn" aria-label="Rename {{.Account}}" title="Rename" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button><form class="rename" data-old="{{.Account}}" hidden><input type="text" value="{{.Account}}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="New name for {{.Account}}"><button type="submit">Save</button><button type="button" class="cancel">Cancel</button></form></div>
@@ -842,7 +874,8 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "ISO" .WeekISO "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
 
 {{$acct := .Account}}{{with .Banked}}<div class="banked" data-key="banked" data-banked-nonce="{{.Nonce}}">{{if .Available}}<span class="bcount">{{.Available}} banked reset{{if gt .Available 1}}s{{end}}{{if .Expires}} <span class="bexp">expires {{template "time" (dict "ISO" .Expires "F" "moment" "Text" .ExpiresText)}}</span>{{end}}</span><button type="button" class="banked-use" data-account="{{$acct}}" data-usable="{{.Usable}}"{{if not .Usable}} title="{{.Why}}"{{end}} disabled>Use</button>{{if and (not .Usable) .Why}}<span class="bwhy">{{.Why}}</span>{{end}}{{end}}{{if .Result}}<span class="bresult{{if .Spent}} spent{{end}}">{{.Result}}</span>{{end}}</div>{{end}}
-{{if and (not .Enabled) (not .Stopped)}}{{template "access" .}}{{else if or .Stopped .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>Paused at limit</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
+{{if and (gt (len $prov.Accounts) 1) (ne $prov.Only.Account .Account) (or .Enabled .OnlyHeld)}}<details class="only-pick" data-key="only-pick"><summary>Use only this account</summary><form class="only" data-account="{{.Account}}" data-field="{{$prov.Only.Field}}" data-until-field="{{$prov.Only.UntilField}}"><select aria-label="How long to use only {{.Account}}" disabled><option value="open">until I switch it off</option><option value="used-up">until it is used up</option><option value="time">until a time</option></select><input type="time" class="only-time" value="07:00" step="60" aria-label="Use only {{.Account}} until" hidden disabled><button type="submit" class="abtn primary" disabled>Use only</button></form></details>{{end}}
+{{if and (not .Enabled) (not .Stopped)}}{{template "access" .}}{{else if or .Stopped .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>{{if .OnlyHeld}}Paused while another account is used only{{else}}Paused at limit{{end}}</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
 </section>{{end}}</div></div>{{end}}
 <details id="routing-settings" class="routing-settings"><summary>Routing settings <span class="settings-hint">Account selection and switching rules</span></summary>
 <div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{if .Sources}}<details class="sites"><summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Tracker sites<span class="count">{{siteCount .Sources}}</span></summary><div class="site-list">{{range .Sources}}<div class="site-group{{if .Off}} off{{end}}"><span class="who">{{.Provider}}{{if .Off}} · off{{end}}</span>{{range .Sites}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}</div>{{end}}{{with .Note}}<p>{{.}}</p>{{end}}</div></details>{{else}}{{with .Note}}<p>{{.}}</p>{{end}}{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>

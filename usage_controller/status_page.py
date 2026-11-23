@@ -234,6 +234,21 @@ def limit_text(policy: dict, alias: str, now: datetime | None = None) -> str:
                       for w, label in (("five_hour", "5h"), ("weekly", "week")))
 
 
+def only_view(policy: dict, provider: str, now: datetime) -> dict:
+    """A provider's Use only setting for the page: account (empty when off),
+    mode (open | used-up | time), the end time and the dashboard fields."""
+    rule = policy_mod.only_rule(policy, provider, now)
+    view = {"field": f"only_{provider}", "until_field": f"only_{provider}_until",
+            "account": "", "mode": "", "until": "", "until_text": ""}
+    if rule:
+        view["account"] = rule["account"]
+        view["mode"] = "used-up" if rule["used_up"] else "time" if rule["until"] else "open"
+        if rule["until"]:
+            view["until"] = rule["until"].isoformat(timespec="minutes")
+            view["until_text"] = f"{rule['until'].astimezone(localtime.LOCAL):%a %H:%M}"
+    return view
+
+
 def display_name(row: dict) -> str:
     """Short name only; auth file names carry e-mail addresses."""
     return row["account"] if row["account"] != row["name"] else "(unnamed account)"
@@ -453,9 +468,11 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                 "preferred": row["preferred"],
                 "enabled": row["enabled"],
                 "stopped": row.get("stopped", False),
-                "limit": limit_text(policy, row["account"]),
-                "five_limit": limit_controls(policy, row["account"], "five_hour"),
-                "week_limit": limit_controls(policy, row["account"], "weekly"),
+                "only_held": bool(row.get("stopped")) and any(str(r).startswith("use only ")
+                                                              for r in row.get("reasons") or []),
+                "limit": limit_text(policy, row["account"], now),
+                "five_limit": limit_controls(policy, row["account"], "five_hour", now),
+                "week_limit": limit_controls(policy, row["account"], "weekly", now),
                 "priority": str(priority),
                 "rank": ranks.get(row["name"], "—"),
                 "class": row["class"] or "-",
@@ -514,6 +531,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                           "example_first": listed[0] if listed else "the first account",
                           "example_other": listed[1] if len(listed) > 1 else "another account",
                           "summary": summary, "accounts": accounts,
+                          "only": only_view(policy, provider, now),
                           "first_choice_field": f"first_choice_{provider}",
                           "first_choice": policy.get("first_choice", {}).get(provider, ""),
                           "weekly_choice_field": f"weekly_choice_{provider}",
