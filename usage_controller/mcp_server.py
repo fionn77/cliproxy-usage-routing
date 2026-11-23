@@ -137,28 +137,32 @@ def tool_usage_status(args: dict) -> str:
 
 
 def tool_spend_freely_until(args: dict) -> str:
-    alias, window = args["account"], _window(args.get("window"))
+    window = _window(args.get("window"))
     with WRITE_LOCK:
         policy = _load_policy()
+        aliases = settings.targets(policy, args["account"])
         until = settings.until_value(str(args.get("time", "")))
         before = _status_at()
-        settings.apply_limit(policy, alias, window, {"pace_until": until})
-    applied = _wait_applied(before)
+        for alias in aliases:
+            settings.apply_limit(policy, alias, window, {"pace_until": until})
+    late = "" if _wait_applied(before) else " (Saved; the controller has not run yet.)"
+    label = window.replace("_", "-")
     if not until:
-        return f"{alias}: spend freely switched off for the {window.replace('_', '-')} window." + \
-            ("" if applied else " (Saved; the controller has not run yet.)")
+        return f"{', '.join(aliases)}: spend freely switched off for the {label} window." + late
     at = datetime.fromisoformat(until).astimezone(localtime.LOCAL)
-    tolerance = policy_mod.window_settings(policy["limits"][alias], window)["pace_tolerance_pct"]
-    text = (f"{alias} may use as much as it likes until {at:%a %H:%M} ({_zone()}), staying within "
-            f"{tolerance} points of even {window.replace('_', '-')} pace at that time; afterwards Keep to pace "
-            "applies as set.")
-    if window == "weekly":
-        text += spend_budget(alias, until, policy)
-    return text + ("" if applied else " (Saved; the controller has not run yet.)")
+    lines = []
+    for alias in aliases:
+        tolerance = policy_mod.window_settings(policy["limits"][alias], window)["pace_tolerance_pct"]
+        text = (f"{alias} may use as much as it likes until {at:%a %H:%M} ({_zone()}), staying within "
+                f"{tolerance} points of even {label} pace at that time; afterwards Keep to pace applies as set.")
+        if window == "weekly":
+            text += spend_budget(alias, until, policy)
+        lines.append(text)
+    return "\n".join(lines) + late
 
 
 def tool_keep_to_pace(args: dict) -> str:
-    alias, window = args["account"], _window(args.get("window"))
+    window = _window(args.get("window"))
     changes = {"pace": bool(args.get("on", True))}
     if args.get("points") is not None:
         points = args["points"]
@@ -167,16 +171,21 @@ def tool_keep_to_pace(args: dict) -> str:
         changes["pace_tolerance_pct"] = points
     with WRITE_LOCK:
         policy = _load_policy()
+        aliases = settings.targets(policy, args["account"])
         before = _status_at()
-        settings.apply_limit(policy, alias, window, changes)
+        for alias in aliases:
+            settings.apply_limit(policy, alias, window, changes)
     _wait_applied(before)
-    cfg = policy_mod.window_settings(policy["limits"][alias], window)
-    state = f"on, at most {cfg['pace_tolerance_pct']} points over even pace" if cfg["pace"] else "off"
-    return f"{alias}: keep to pace ({window.replace('_', '-')}) {state}."
+    lines = []
+    for alias in aliases:
+        cfg = policy_mod.window_settings(policy["limits"][alias], window)
+        state = f"on, at most {cfg['pace_tolerance_pct']} points over even pace" if cfg["pace"] else "off"
+        lines.append(f"{alias}: keep to pace ({window.replace('_', '-')}) {state}.")
+    return "\n".join(lines)
 
 
 def tool_stop_below(args: dict) -> str:
-    alias, window = args["account"], _window(args.get("window"))
+    window = _window(args.get("window"))
     percent = args.get("percent")
     if percent is None:
         changes = {"enabled": False}
@@ -186,10 +195,12 @@ def tool_stop_below(args: dict) -> str:
         changes = {"enabled": True, "min_remaining_pct": percent}
     with WRITE_LOCK:
         policy = _load_policy()
+        aliases = settings.targets(policy, args["account"])
         before = _status_at()
-        settings.apply_limit(policy, alias, window, changes)
+        for alias in aliases:
+            settings.apply_limit(policy, alias, window, changes)
     _wait_applied(before)
-    return f"{alias}: " + (f"stops below {percent}% left" if percent is not None else "no fixed floor") + \
+    return f"{', '.join(aliases)}: " + (f"stops below {percent}% left" if percent is not None else "no fixed floor") + \
         f" in the {window.replace('_', '-')} window."
 
 
@@ -224,6 +235,8 @@ def tool_use_all_accounts(args: dict) -> str:
 
 
 ACCOUNT = {"type": "string", "description": "Account alias as shown by usage_status, e.g. claude-john."}
+ACCOUNTS = {"type": "string", "description": "Account alias as shown by usage_status (e.g. claude-john), or a "
+                                            "provider (claude, codex) to set every account of it."}
 WINDOW = {"type": "string", "enum": ["weekly", "five_hour"], "default": "weekly",
           "description": "Usage window; weekly unless the user means the 5-hour window."}
 
@@ -240,10 +253,14 @@ def tools() -> list[dict]:
         {"name": "spend_freely_until", "handler": tool_spend_freely_until,
          "description": "Let an account use as much as it likes until a time, as long as it is back on even pace "
                         "(within its pace points, 5 by default) when that time comes; after it, Keep to pace applies "
-                        f"as set. Use for 'use claude-john as much as you like until 7'. Times are {zone}: HH:MM "
-                        "means its next occurrence; an ISO time with offset is also accepted; 'off' removes it.",
+                        "as set. Use for 'use claude-john as much as you like until 7'. When the user names a "
+                        "provider and not an account ('use Claude freely until 7'), pass the provider (claude): "
+                        "every account of it is set, so none runs free when another pauses. Add the five_hour window "
+                        "only if they want the 5-hour allowance fresh at that time too. "
+                        f"Times are {zone}: HH:MM means its next occurrence; an ISO time with offset is also "
+                        "accepted; 'off' removes it.",
          "inputSchema": {"type": "object", "required": ["account", "time"], "additionalProperties": False,
-                         "properties": {"account": ACCOUNT, "window": WINDOW,
+                         "properties": {"account": ACCOUNTS, "window": WINDOW,
                                         "time": {"type": "string", "description": "HH:MM, ISO time, or off."}}}},
         {"name": "use_only", "handler": tool_use_only,
          "description": "Use only this account for its provider: its other accounts are paused and resumed when "
@@ -262,16 +279,17 @@ def tools() -> list[dict]:
          "description": "Switch Keep to pace on or off for an account's window: while on, the account is paused "
                         "whenever it has used more than `points` (default 5) more of the window than the time gone "
                         "by, and resumed as soon as time catches up. `points` also sets how far over pace "
-                        "spend_freely_until may end.",
+                        "spend_freely_until may end. A provider (claude, codex) sets every account of it.",
          "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
-                         "properties": {"account": ACCOUNT, "window": WINDOW,
+                         "properties": {"account": ACCOUNTS, "window": WINDOW,
                                         "on": {"type": "boolean", "default": True},
                                         "points": {"type": "integer", "minimum": 0, "maximum": 100}}}},
         {"name": "stop_below", "handler": tool_stop_below,
          "description": "Set a fixed floor: pause an account while less than `percent` of the window is left "
-                        "(resumed after the reset). percent null switches the floor off.",
+                        "(resumed after the reset). percent null switches the floor off. A provider (claude, codex) "
+                        "sets every account of it.",
          "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
-                         "properties": {"account": ACCOUNT, "window": WINDOW,
+                         "properties": {"account": ACCOUNTS, "window": WINDOW,
                                         "percent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}},
     ]
 

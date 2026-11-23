@@ -479,8 +479,8 @@ LIMIT_USAGE = ("usage: limit ACCOUNT [--window five_hour|weekly] on [PCT] | off 
 
 
 def cmd_limit(args, policy):
-    """limit ACCOUNT on [PCT] | off | PCT | pace | no-pace | until HH:MM|off"""
-    settings.check_account(policy, args.account)
+    """limit ACCOUNT|PROVIDER on [PCT] | off | PCT | pace | no-pace | until HH:MM|off"""
+    aliases = settings.targets(policy, args.account)
     changes = {}
     words = iter(args.setting)
     for word in words:
@@ -505,8 +505,10 @@ def cmd_limit(args, policy):
     if window not in policy_mod.WINDOWS:
         # A spend-until time is meant for the week: without --window it sets only that.
         window = "weekly" if "pace_until" in changes else None
-    settings.apply_limit(policy, args.account, window, changes, Management())
-    print(f"{args.account} limit: {status_page.limit_text(policy, args.account) or 'off'} (applies after settings save)")
+    api = Management()
+    for alias in aliases:
+        settings.apply_limit(policy, alias, window, changes, api)
+        print(f"{alias} limit: {status_page.limit_text(policy, alias) or 'off'} (applies after settings save)")
 
 
 def cmd_only(args, policy):

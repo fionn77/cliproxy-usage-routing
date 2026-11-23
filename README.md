@@ -591,6 +591,7 @@ cliproxy-usage resets              # sources, pending announcement, last reset
 cliproxy-usage resets check        # check every source now
 cliproxy-usage resets test https://example.org/feed.xml claude   # how a source would be read
 cliproxy-usage limit claude-work until 07:00      # spend freely until 07:00, on weekly pace then
+cliproxy-usage limit claude until 07:00           # the same for every Claude account
 cliproxy-usage limit claude-work --window weekly pace points 10
 cliproxy-usage only claude-work until 07:00       # pause the other Claude accounts until 07:00
 cliproxy-usage only claude-work until used-up     # ... until this one cannot serve
@@ -610,7 +611,9 @@ tools are fixed: `usage_status` (read-only), `spend_freely_until`, `use_only`,
 `use_all_accounts`, `keep_to_pace` and `stop_below`. They write exactly what
 the page and CLI write (`usage_controller/settings.py`), wait for the
 controller's next run and report the result, including how much of the week
-a spend-until leaves to use. They never return credentials, auth file names or
+a spend-until leaves to use. The setting tools also take a provider (`claude`,
+`codex`) for every account of it, so "use Claude freely until 7" leaves no
+account running free when another pauses. They never return credentials, auth file names or
 e-mail addresses.
 
 - Enable it with `CLIPROXY_MCP=1` in the settings file and rerun

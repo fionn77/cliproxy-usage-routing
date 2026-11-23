@@ -99,6 +99,20 @@ class Tools(unittest.TestCase):
         # 64 h before the reset: 38.1% of the week to run, minus 5 = 33.1% kept; 60% left -> about 27%.
         self.assertIn("About 27% of its week can be used before then", text)
 
+    def test_a_provider_sets_every_account(self):
+        with mock.patch.object(settings, "Management") as mgmt, \
+                mock.patch.object(settings, "until_value", lambda text: "2026-11-24T06:00+00:00"):
+            text = self.text(call("spend_freely_until", {"account": "Claude", "time": "07:00"}))
+        written = [c.args[1] for c in mgmt.return_value.patch_plugin_config.call_args_list]
+        self.assertEqual(written, [{"limit_claude_work_weekly_pace_until": "2026-11-24T06:00+00:00"},
+                                   {"limit_claude_gmail_weekly_pace_until": "2026-11-24T06:00+00:00"}])
+        self.assertIn("claude-work may use", text)
+        self.assertIn("claude-gmail may use", text)
+        with mock.patch.object(settings, "Management"):
+            self.assertIn("claude-work, claude-gmail: stops below 10%",
+                          self.text(call("stop_below", {"account": "claude", "percent": 10})))
+        self.assertTrue(call("keep_to_pace", {"account": "gemini"})["result"]["isError"])
+
     def test_bad_input_is_a_tool_error(self):
         reply = call("keep_to_pace", {"account": "claude-work", "points": 500})
         self.assertTrue(reply["result"]["isError"])

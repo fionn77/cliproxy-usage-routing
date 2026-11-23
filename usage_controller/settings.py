@@ -41,6 +41,18 @@ def check_account(policy: dict, alias: str) -> None:
         raise ValueError(f"unknown account {alias}; choose from {', '.join(policy['limits'])}")
 
 
+def targets(policy: dict, name: str) -> list[str]:
+    """An account alias, or a provider name (claude, codex) for all its accounts."""
+    name = (name or "").strip()
+    if name.lower() in policy["providers"]:
+        aliases = [a for a in policy_mod.provider_aliases(policy, name.lower()) if a in policy["limits"]]
+        if not aliases:
+            raise ValueError(f"no {name} accounts")
+        return aliases
+    check_account(policy, name)
+    return [name]
+
+
 def apply_limit(policy: dict, alias: str, window: str | None, changes: dict,
                 api: Management | None = None) -> None:
     """Change an account's limit settings: enabled, min_remaining_pct, pace,
