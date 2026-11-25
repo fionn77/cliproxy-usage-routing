@@ -51,6 +51,7 @@ import "C"
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"time"
 	"unsafe"
 )
@@ -58,7 +59,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.23.0"
+	version              = "1.24.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -124,7 +125,9 @@ func fields(path string) []configField {
 			if f.PacePct != "" {
 				out = append(out, configField{f.PacePct, "integer", f.Account + ": keep to pace: points over an even pace allowed (0-100, default 5); spend until uses it too."})
 			}
-			if f.Until != "" {
+			if f.Until != "" && strings.HasSuffix(f.Until, "_five_hour_pace_until") {
+				out = append(out, configField{f.Until, "string", f.Account + ": spend freely until this time (ISO, e.g. 2026-11-24T07:00+01:00; empty for none) with the 5-hour allowance at 100% then: the 5-hour limits wait until it and apply again after, and no new 5-hour window starts in the last 5 hours before it."})
+			} else if f.Until != "" {
 				out = append(out, configField{f.Until, "string", f.Account + ": spend freely until this time (ISO, e.g. 2026-11-24T07:00+01:00; empty for none), but be within the pace points above when it comes. Afterwards Keep to pace applies as set."})
 			}
 		}

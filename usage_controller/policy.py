@@ -89,6 +89,9 @@ DEFAULTS = {
     # `pace_until` (an ISO time, "" for none) lets it spend freely until then
     # while still arriving there within the pace tolerance: until that time
     # the window is held to the pace it must have then, with or without `pace`.
+    # On the five_hour window it means 100% left at that time instead: its
+    # floor and pace wait until then, and the account pauses whenever a
+    # request could land in a 5-hour window still open at that time.
     "limits": {},
     # Reset overrides: {"account", "window": five_hour|weekly, "resets_at", "note"}.
     "overrides": [],

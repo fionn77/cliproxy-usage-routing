@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import copy
 import json
 import tempfile
@@ -230,6 +231,26 @@ class LoadPolicy(unittest.TestCase):
         self.assertEqual(policy_mod.window_settings(p["limits"]["claude-work"], "five_hour")["pace_until"], "")
         policy_mod.validate(p)
 
+    def test_limit_until_full_sets_both_windows(self):
+        p = sample_policy()
+        fake = FakeMgmt({})
+        at = "2030-01-02T07:00+01:00"
+        with mock.patch.object(cli, "Management", lambda **kw: fake), \
+                mock.patch.object(cli, "until_value", lambda text: at):
+            cli.cmd_limit(cli.build_parser().parse_args(["limit", "claude-work", "until", "07:00", "full"]), p)
+            with self.assertRaises(ValueError):
+                cli.cmd_limit(cli.build_parser().parse_args(["limit", "claude-work", "pace", "full"]), p)
+        self.assertEqual(fake.patches, [("usage-routing", {"limit_claude_work_weekly_pace_until": at}),
+                                        ("usage-routing", {"limit_claude_work_five_hour_pace_until": at})])
+        now = datetime(2030, 1, 1, 20, 0, tzinfo=timezone.utc)
+        text = status_page.limit_text(p, "claude-work", now)
+        self.assertIn("5h", text)
+        self.assertIn("100% at Wed 07:00", text)
+        self.assertIn("week", text)
+        self.assertIn("free until Wed 07:00", text)
+        self.assertTrue(status_page.limit_controls(p, "claude-work", "five_hour", now)["full"])
+        self.assertFalse(status_page.limit_controls(p, "claude-work", "weekly", now)["full"])
+
     def test_limit_points_sets_the_pace_tolerance(self):
         p = sample_policy()
         fake = FakeMgmt({})
@@ -332,7 +353,7 @@ class StatusPage(unittest.TestCase):
                          "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15,
                           "pace_field": "limit_claude_work_five_hour_pace", "pace": False,
                           "pace_pct_field": "limit_claude_work_five_hour_pace_pct", "pace_pct": 5,
-                          "until_field": "limit_claude_work_five_hour_pace_until", "until": "", "until_text": ""})
+                          "until_field": "limit_claude_work_five_hour_pace_until", "until": "", "until_text": "", "full": True})
         self.assertEqual(work["week_limit"]["field"], "limit_claude_work_weekly")
         self.assertIn({"account": "claude-work (weekly)", "switch": "limit_claude_work_weekly",
                        "pct": "limit_claude_work_weekly_pct",

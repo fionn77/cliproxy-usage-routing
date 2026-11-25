@@ -475,16 +475,19 @@ def cmd_set(args, policy):
 
 
 LIMIT_USAGE = ("usage: limit ACCOUNT [--window five_hour|weekly] on [PCT] | off | PCT | pace | no-pace "
-               "| points N (pace tolerance) | until HH:MM|ISO-TIME|off")
+               "| points N (pace tolerance) | until HH:MM|ISO-TIME|off [full] (full: 5-hour at 100% then)")
 
 
 def cmd_limit(args, policy):
-    """limit ACCOUNT|PROVIDER on [PCT] | off | PCT | pace | no-pace | until HH:MM|off"""
+    """limit ACCOUNT|PROVIDER on [PCT] | off | PCT | pace | no-pace | until HH:MM|off [full]"""
     aliases = settings.targets(policy, args.account)
     changes = {}
+    full = False
     words = iter(args.setting)
     for word in words:
-        if word in ("on", "off"):
+        if word == "full":
+            full = True
+        elif word in ("on", "off"):
             changes["enabled"] = word == "on"
         elif word in ("pace", "no-pace"):
             changes["pace"] = word == "pace"
@@ -499,15 +502,18 @@ def cmd_limit(args, policy):
             changes["min_remaining_pct"] = int(word)
         else:
             raise ValueError(LIMIT_USAGE)
-    if not changes:
+    if not changes or (full and set(changes) != {"pace_until"}):
         raise ValueError(LIMIT_USAGE)
     window = getattr(args, "window", None)
+    windows = [window]
     if window not in policy_mod.WINDOWS:
-        # A spend-until time is meant for the week: without --window it sets only that.
-        window = "weekly" if "pace_until" in changes else None
+        # A spend-until time is meant for the week: without --window it sets
+        # only that, and with `full` the 5-hour window too (100% at that time).
+        windows = (["weekly", "five_hour"] if full else ["weekly"]) if "pace_until" in changes else [None]
     api = Management()
     for alias in aliases:
-        settings.apply_limit(policy, alias, window, changes, api)
+        for window in windows:
+            settings.apply_limit(policy, alias, window, changes, api)
         print(f"{alias} limit: {status_page.limit_text(policy, alias) or 'off'} (applies after settings save)")
 
 

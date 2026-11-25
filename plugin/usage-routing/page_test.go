@@ -108,9 +108,9 @@ func TestScriptMatchesCSPAndEditorsRender(t *testing.T) {
 		Options: []option{{Field: "anti_flapping", Label: "Anti-flapping", On: true}},
 		Providers: []provider{{Name: "claude", Accounts: []account{{Account: "claude-work", Enabled: true,
 			FiveLimit: limitControl{"limit_claude_work_five_hour", "limit_claude_work_five_hour_pct", true, 15, "limit_claude_work_five_hour_pace", true,
-				"limit_claude_work_five_hour_pace_pct", 8, "limit_claude_work_five_hour_pace_until", "", ""},
+				"limit_claude_work_five_hour_pace_pct", 8, "limit_claude_work_five_hour_pace_until", "", "", true},
 			WeekLimit: limitControl{"limit_claude_work_weekly", "limit_claude_work_weekly_pct", false, 27, "limit_claude_work_weekly_pace", false,
-				"limit_claude_work_weekly_pace_pct", 5, "limit_claude_work_weekly_pace_until", "2026-10-16T07:00+00:00", "Fri 07:00"}}}}}})
+				"limit_claude_work_weekly_pace_pct", 5, "limit_claude_work_weekly_pace_until", "2026-10-16T07:00+00:00", "Fri 07:00", false}}}}}})
 	out := string(render(loadStatus(path, now)))
 	start := strings.Index(out, "<script>") + len("<script>")
 	end := strings.Index(out, "</script>")
@@ -123,7 +123,7 @@ func TestScriptMatchesCSPAndEditorsRender(t *testing.T) {
 		`data-saved-pace="false"`, ">Off · keep to pace<",
 		`data-pace-pct="limit_claude_work_five_hour_pace_pct" data-saved-pace-pct="8"`, `class="pace-pts" min="0" max="100" step="1" value="8"`,
 		`data-until="limit_claude_work_weekly_pace_until" data-saved-until="2026-10-16T07:00&#43;00:00"`,
-		">Spend freely until<", `value="07:00"`, "then on pace · Fri 07:00",
+		">Spend freely until<", `value="07:00"`, "then on pace · Fri 07:00", "100% left then", "keeping its 5-hour allowance at 100% then",
 		`data-saved-until=""`, ">Off · spend freely until a time<"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q", want)

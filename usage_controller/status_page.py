@@ -208,7 +208,7 @@ def limit_controls(policy: dict, alias: str, window: str, now: datetime | None =
     if not limit:
         return {"field": "", "pct_field": "", "on": False, "value": 15, "pace_field": "", "pace": False,
                 "pace_pct_field": "", "pace_pct": policy_mod.PACE_TOLERANCE_PCT,
-                "until_field": "", "until": "", "until_text": ""}
+                "until_field": "", "until": "", "until_text": "", "full": window == "five_hour"}
     switch, pct = policy_mod.limit_fields(alias, window)
     cfg = policy_mod.window_settings(limit, window)
     until = _until(cfg, now)
@@ -217,7 +217,8 @@ def limit_controls(policy: dict, alias: str, window: str, now: datetime | None =
             "pace_pct_field": policy_mod.pace_pct_field(alias, window), "pace_pct": cfg["pace_tolerance_pct"],
             "until_field": policy_mod.until_field(alias, window),
             "until": until.isoformat(timespec="minutes") if until else "",
-            "until_text": f"{until.astimezone(localtime.LOCAL):%a %H:%M}" if until else ""}
+            "until_text": f"{until.astimezone(localtime.LOCAL):%a %H:%M}" if until else "",
+            "full": window == "five_hour"}
 
 
 def limit_text(policy: dict, alias: str, now: datetime | None = None) -> str:
@@ -226,8 +227,9 @@ def limit_text(policy: dict, alias: str, now: datetime | None = None) -> str:
         return ""
     def text(cfg, label):
         until = _until(cfg, now)
+        free = "100% at" if label == "5h" else "free until"
         parts = (([f"{cfg['min_remaining_pct']}%"] if cfg["enabled"] else [])
-                 + ([f"free until {until.astimezone(localtime.LOCAL):%a %H:%M}"] if until else [])
+                 + ([f"{free} {until.astimezone(localtime.LOCAL):%a %H:%M}"] if until else [])
                  + ([f"pace +{cfg['pace_tolerance_pct']}"] if cfg["pace"] else []))
         return f"{label} {' + '.join(parts) or 'off'}"
     return " · ".join(text(policy_mod.window_settings(limit, w), label)

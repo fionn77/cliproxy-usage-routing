@@ -99,6 +99,22 @@ class Tools(unittest.TestCase):
         # 64 h before the reset: 38.1% of the week to run, minus 5 = 33.1% kept; 60% left -> about 27%.
         self.assertIn("About 27% of its week can be used before then", text)
 
+    def test_five_hour_full_sets_both_windows(self):
+        with mock.patch.object(settings, "Management") as mgmt, \
+                mock.patch.object(settings, "until_value", lambda text: "2026-11-24T06:00+00:00"):
+            text = self.text(call("spend_freely_until", {"account": "claude-work", "time": "07:00",
+                                                         "five_hour_full": True}))
+        written = [c.args[1] for c in mgmt.return_value.patch_plugin_config.call_args_list]
+        self.assertEqual(written, [{"limit_claude_work_weekly_pace_until": "2026-11-24T06:00+00:00"},
+                                   {"limit_claude_work_five_hour_pace_until": "2026-11-24T06:00+00:00"}])
+        self.assertIn("starts no new 5-hour window after Tue 02:00", text)
+        self.assertIn("100% at 07:00", text)
+        with mock.patch.object(settings, "Management") as mgmt:
+            text = self.text(call("spend_freely_until", {"account": "claude-work", "time": "off"}))
+        written = [c.args[1] for c in mgmt.return_value.patch_plugin_config.call_args_list]
+        self.assertEqual(written, [{"limit_claude_work_weekly_pace_until": ""},
+                                   {"limit_claude_work_five_hour_pace_until": ""}])
+
     def test_a_provider_sets_every_account(self):
         with mock.patch.object(settings, "Management") as mgmt, \
                 mock.patch.object(settings, "until_value", lambda text: "2026-11-24T06:00+00:00"):

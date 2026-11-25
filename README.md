@@ -174,6 +174,17 @@ applies as it is set, so nothing needs undoing. A fixed floor still applies
 throughout. On the page, the switch takes a time of day, meaning its next
 occurrence in the viewer's zone.
 
+On the 5-hour window the same setting means **100% at that time**: the 5-hour
+fixed floor and Keep to pace wait until then and apply again after it, as
+they were never changed. Before the time, the account is used freely while
+everything it uses lands in windows that end by then: it may use up an open
+window that resets by the time, but it starts no new window in the last 5
+hours before it (a window resetting within 2 minutes counts as closed), and
+a window still open at the time pauses it. CLI `limit ALIAS until 07:00 full`
+sets both windows: on weekly pace and 5-hour at 100% at 07:00. Another
+account takes over in those last hours unless Use only keeps the others
+paused.
+
 - It only re-enables accounts it disabled itself (`stopped` in the state
   file). An account disabled by hand is never touched; one re-enabled by hand
   while still below its limit is disabled again at the next run, so switch the
@@ -592,6 +603,7 @@ cliproxy-usage resets check        # check every source now
 cliproxy-usage resets test https://example.org/feed.xml claude   # how a source would be read
 cliproxy-usage limit claude-work until 07:00      # spend freely until 07:00, on weekly pace then
 cliproxy-usage limit claude until 07:00           # the same for every Claude account
+cliproxy-usage limit claude-work until 07:00 full # ... and the 5-hour allowance at 100% at 07:00
 cliproxy-usage limit claude-work --window weekly pace points 10
 cliproxy-usage only claude-work until 07:00       # pause the other Claude accounts until 07:00
 cliproxy-usage only claude-work until used-up     # ... until this one cannot serve
@@ -611,7 +623,9 @@ tools are fixed: `usage_status` (read-only), `spend_freely_until`, `use_only`,
 `use_all_accounts`, `keep_to_pace` and `stop_below`. They write exactly what
 the page and CLI write (`usage_controller/settings.py`), wait for the
 controller's next run and report the result, including how much of the week
-a spend-until leaves to use. The setting tools also take a provider (`claude`,
+a spend-until leaves to use. "Use claude-john freely until 7, 100% at 7" sets
+`spend_freely_until` with `five_hour_full`: weekly pace and a full 5-hour
+allowance at 07:00 in one call. The setting tools also take a provider (`claude`,
 `codex`) for every account of it, so "use Claude freely until 7" leaves no
 account running free when another pauses. They never return credentials, auth file names or
 e-mail addresses.

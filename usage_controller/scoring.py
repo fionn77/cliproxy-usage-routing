@@ -229,6 +229,21 @@ def pace_floor(reset: Optional[datetime], window: str, now: datetime,
     return left / length * 100 - tolerance
 
 
+FULL_AT_MARGIN = timedelta(minutes=2)
+
+
+def full_at_hold(reset: Optional[datetime], now: datetime, target: datetime) -> bool:
+    """Whether to pause an account now so that its 5-hour window is at 100%
+    at `target`. Use is free while it can only land in windows that end by
+    then: the open window if it resets by the target, else a new one started
+    at least 5 hours before it. A window about to reset counts as closed, as
+    the next request would start a new one."""
+    length = timedelta(seconds=WINDOW_SECONDS["five_hour"])
+    if reset is not None and FULL_AT_MARGIN < reset - now <= length:
+        return reset > target
+    return now + length > target
+
+
 def _pace_back(reset: datetime, window: str, left: float, tolerance: float = PACE_TOLERANCE_PCT) -> datetime:
     """When time has caught up with `left`: back within the pace tolerance."""
     return reset - timedelta(seconds=(left + tolerance) / 100 * WINDOW_SECONDS[window])
@@ -256,6 +271,11 @@ def over_limit(account: Account, limit: dict, policy: dict, now: datetime):
         cfg = window_settings(limit, window)
         target = pace_target(cfg, now)
         if not (cfg["enabled"] or cfg["pace"] or target):
+            continue
+        if window == "five_hour" and target:
+            # 100% at the target: the 5-hour floor and pace wait until then.
+            if full_at_hold(reset, now, target):
+                low.append((label, f"kept at 100% for {target.astimezone(localtime.LOCAL):%a %H:%M}", None, target))
             continue
         if used is None and not (reset is not None and reset <= now):
             unknown = True

@@ -16,7 +16,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import localtime
@@ -136,27 +136,53 @@ def tool_usage_status(args: dict) -> str:
     return status_text()
 
 
+def full_budget(alias: str, at: datetime) -> str:
+    """When 5-hour use has to stop for the window to be at 100% at `at`."""
+    stop = at - timedelta(seconds=policy_mod.WINDOW_SECONDS["five_hour"])
+    acct = _account_row(alias) or {}
+    tail = ""
+    if acct.get("five_reset_iso"):
+        reset = datetime.fromisoformat(acct["five_reset_iso"])
+        if datetime.now(timezone.utc) < reset <= at:
+            tail = f" Its current 5-hour window (resets {acct.get('five_at')}) can still be used up."
+        elif reset > at:
+            tail = (f" Its current 5-hour window resets after that ({acct.get('five_at')}), so it is paused "
+                    "now to keep what is left.")
+    return (f" Its 5-hour floor and pace wait until then and apply again afterwards; it starts no new 5-hour "
+            f"window after {stop.astimezone(localtime.LOCAL):%a %H:%M}, so the 5-hour allowance is at 100% at "
+            f"{at:%H:%M}." + tail)
+
+
 def tool_spend_freely_until(args: dict) -> str:
-    window = _window(args.get("window"))
+    full = bool(args.get("five_hour_full"))
+    if args.get("window"):
+        windows = [_window(args["window"])]
+    elif full or str(args.get("time", "")).strip().lower() == "off":
+        windows = ["weekly", "five_hour"]
+    else:
+        windows = ["weekly"]
     with WRITE_LOCK:
         policy = _load_policy()
         aliases = settings.targets(policy, args["account"])
         until = settings.until_value(str(args.get("time", "")))
         before = _status_at()
         for alias in aliases:
-            settings.apply_limit(policy, alias, window, {"pace_until": until})
+            for window in windows:
+                settings.apply_limit(policy, alias, window, {"pace_until": until})
     late = "" if _wait_applied(before) else " (Saved; the controller has not run yet.)"
-    label = window.replace("_", "-")
     if not until:
-        return f"{', '.join(aliases)}: spend freely switched off for the {label} window." + late
+        label = " and ".join(w.replace("_", "-") for w in windows)
+        return f"{', '.join(aliases)}: spend freely switched off ({label})." + late
     at = datetime.fromisoformat(until).astimezone(localtime.LOCAL)
     lines = []
     for alias in aliases:
-        tolerance = policy_mod.window_settings(policy["limits"][alias], window)["pace_tolerance_pct"]
-        text = (f"{alias} may use as much as it likes until {at:%a %H:%M} ({_zone()}), staying within "
-                f"{tolerance} points of even {label} pace at that time; afterwards Keep to pace applies as set.")
-        if window == "weekly":
-            text += spend_budget(alias, until, policy)
+        text = f"{alias} may use as much as it likes until {at:%a %H:%M} ({_zone()})."
+        if "weekly" in windows:
+            tolerance = policy_mod.window_settings(policy["limits"][alias], "weekly")["pace_tolerance_pct"]
+            text += (f" At that time it is within {tolerance} points of even weekly pace; afterwards Keep to pace "
+                     "applies as set." + spend_budget(alias, until, policy))
+        if "five_hour" in windows:
+            text += full_budget(alias, at)
         lines.append(text)
     return "\n".join(lines) + late
 
@@ -251,17 +277,25 @@ def tools() -> list[dict]:
          "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
          "annotations": {"readOnlyHint": True}},
         {"name": "spend_freely_until", "handler": tool_spend_freely_until,
-         "description": "Let an account use as much as it likes until a time, as long as it is back on even pace "
-                        "(within its pace points, 5 by default) when that time comes; after it, Keep to pace applies "
-                        "as set. Use for 'use claude-john as much as you like until 7'. When the user names a "
-                        "provider and not an account ('use Claude freely until 7'), pass the provider (claude): "
-                        "every account of it is set, so none runs free when another pauses. Add the five_hour window "
-                        "only if they want the 5-hour allowance fresh at that time too. "
+         "description": "Let an account use as much as it likes until a time, as long as it is back on even "
+                        "weekly pace (within its pace points, 5 by default) when that time comes; after it, Keep to "
+                        "pace applies as set. Use for 'use claude-john as much as you like until 7'. When the user "
+                        "names a provider and not an account ('use Claude freely until 7'), pass the provider "
+                        "(claude): every account of it is set, so none runs free when another pauses. Set "
+                        "five_hour_full when they also want the 5-hour allowance at 100% at that time ('100% at 7', "
+                        "'fresh at 7'): the 5-hour floor and pace are suspended until then and apply again after, "
+                        "and the account starts no new 5-hour window in the last 5 hours before it. "
                         f"Times are {zone}: HH:MM means its next occurrence; an ISO time with offset is also "
                         "accepted; 'off' removes it.",
          "inputSchema": {"type": "object", "required": ["account", "time"], "additionalProperties": False,
-                         "properties": {"account": ACCOUNTS, "window": WINDOW,
-                                        "time": {"type": "string", "description": "HH:MM, ISO time, or off."}}}},
+                         "properties": {"account": ACCOUNTS,
+                                        "time": {"type": "string", "description": "HH:MM, ISO time, or off."},
+                                        "five_hour_full": {"type": "boolean", "default": False,
+                                                           "description": "Also have the 5-hour allowance at 100% "
+                                                                          "at that time."},
+                                        "window": {**WINDOW, "description": "Only this window; normally left out "
+                                                                            "(weekly, plus five_hour when "
+                                                                            "five_hour_full)."}}}},
         {"name": "use_only", "handler": tool_use_only,
          "description": "Use only this account for its provider: its other accounts are paused and resumed when "
                         f"this ends. until: empty (until switched off), 'used-up' (until this account is used up "

@@ -290,6 +290,47 @@ class SpendUntil(unittest.TestCase):
         self.assertAlmostEqual(pace_floor(NOW + 84 * H, "weekly", NOW), 45)
         self.assertIsNone(pace_floor(NOW + 5 * H, "weekly", NOW, NOW + 10 * H))
 
+class FullAt(unittest.TestCase):
+    """The 5-hour window at 100% at a time: free before, its limits wait."""
+
+    def limit(self, at, **five):
+        return {"five_hour": {"enabled": True, "min_remaining_pct": 15, "pace": True,
+                              "pace_until": at.isoformat(), **five},
+                "weekly": {"enabled": False, "min_remaining_pct": 15}}
+
+    def test_floor_and_pace_wait_while_windows_end_in_time(self):
+        work = acct("work", 95, 2 * H, 10, 84 * H)            # 5% left, resets 2 h before the target
+        self.assertFalse(over_limit(work, self.limit(NOW + 4 * H), policy(), NOW)[0])
+
+    def test_a_window_open_past_the_target_pauses_until_then(self):
+        work = acct("work", 20, 3 * H, 10, 84 * H)
+        below, reason, until = over_limit(work, self.limit(NOW + 2 * H), policy(), NOW)
+        self.assertTrue(below)
+        self.assertTrue(reason.startswith("limit: 5h kept at 100% for "), reason)
+        self.assertEqual(until, NOW + 2 * H)
+
+    def test_no_new_window_in_the_last_five_hours(self):
+        closed = acct("work", 40, -H, 10, 84 * H)              # its window has reset
+        self.assertTrue(over_limit(closed, self.limit(NOW + 4 * H), policy(), NOW)[0])
+        self.assertFalse(over_limit(closed, self.limit(NOW + 6 * H), policy(), NOW)[0])
+        ending = acct("work", 40, M, 10, 84 * H)               # resets within the margin
+        self.assertTrue(over_limit(ending, self.limit(NOW + 4 * H), policy(), NOW)[0])
+
+    def test_limits_apply_again_after_the_target(self):
+        work = acct("work", 95, 2 * H, 10, 84 * H)
+        below, reason, _ = over_limit(work, self.limit(NOW - M), policy(), NOW)
+        self.assertEqual((below, reason), (True, "limit: 5h left 5% < 15%"))
+
+    def test_week_keeps_its_own_rule(self):
+        work = acct("work", 0, 2 * H, 62, 84 * H)              # 38% left < 39% due at the target
+        limit = self.limit(NOW + 10 * H)                       # 5h resets first: free
+        limit["weekly"]["pace_until"] = (NOW + 10 * H).isoformat()
+        below, reason, _ = over_limit(work, limit, policy(), NOW)
+        self.assertTrue(below)
+        self.assertTrue(reason.startswith("limit: week 6 points over pace"), reason)
+        self.assertNotIn("5h", reason)
+
+
 class MissingData(unittest.TestCase):
     def test_holds_when_any_account_lacks_usage(self):
         work = acct("work", 47, 4 * H, 25, 15 * H)
