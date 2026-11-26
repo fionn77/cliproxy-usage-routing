@@ -50,6 +50,10 @@ def publish_packet(topic: str, payload: bytes, retain: bool = False, qos: int = 
     return packet(header, body)
 
 
+def subscribe_packet(topic: str, packet_id: int, qos: int = 1) -> bytes:
+    return packet(0x82, struct.pack("!H", packet_id) + _string(topic) + bytes([qos]))
+
+
 class Client:
     def __init__(self, host: str, port: int = 1883, timeout: float = 10):
         self.host, self.port, self.timeout = host, port, timeout
@@ -96,6 +100,34 @@ class Client:
             kind, body = self._packet()
             if kind >> 4 != 4 or struct.unpack("!H", body[:2])[0] != packet_id:
                 raise MQTTError("missing PUBACK")
+
+    def subscribe(self, topic: str, qos: int = 1) -> None:
+        packet_id, self.next_id = self.next_id, self.next_id % 65535 + 1
+        self.sock.sendall(subscribe_packet(topic, packet_id, qos))
+        kind, body = self._packet()
+        if kind >> 4 != 9 or struct.unpack("!H", body[:2])[0] != packet_id or body[2:3] == b"\x80":
+            raise MQTTError(f"broker refused the subscription to {topic}")
+
+    def messages(self, ping_seconds: float = 15):
+        """Yield (topic, payload) for each message; ping the broker while idle
+        (CONNECT asks for a 30-second keepalive). Raises MQTTError when the
+        connection ends."""
+        import select
+        while True:
+            ready, _, _ = select.select([self.sock], [], [], ping_seconds)
+            if not ready:
+                self.sock.sendall(b"\xc0\x00")         # PINGREQ
+                continue
+            kind, body = self._packet()
+            if kind >> 4 != 3:
+                continue                               # PINGRESP and the like
+            qos = (kind >> 1) & 3
+            size = struct.unpack("!H", body[:2])[0]
+            topic, rest = body[2:2 + size].decode(), body[2 + size:]
+            if qos:
+                self.sock.sendall(b"\x40\x02" + rest[:2])  # PUBACK
+                rest = rest[2:]
+            yield topic, rest
 
     def close(self) -> None:
         if self.sock:

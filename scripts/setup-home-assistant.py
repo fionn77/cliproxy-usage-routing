@@ -14,7 +14,8 @@ Assistant is not on this host:
                 ~/.secrets/cliproxy/mqtt-password, 0600)
                 and restart the app; other logins and options are kept as they are
   automation    create or update the automation forwarding cliproxy/usage/event
-                to the given notify service, e.g. notify.mobile_app_my_phone
+                to the given notify service, e.g. notify.mobile_app_my_phone,
+                and the one sending a tapped Undo back on cliproxy/usage/command
 
 Never prints tokens, passwords or app options.
 """
@@ -32,6 +33,8 @@ USER = "cliproxy-usage"
 SECRET = Path(os.environ.get("CLIPROXY_MQTT_PASSWORD_FILE", Path.home() / ".secrets/cliproxy/mqtt-password"))
 ADDON = "core_mosquitto"
 AUTOMATION_ID = "cliproxy_usage_notifications"
+UNDO_AUTOMATION_ID = "cliproxy_usage_undo"
+UNDO_PREFIX = "CLIPROXY_UNDO_"
 # Optional tap target for notifications: the Usage routing page as the phone reaches it.
 STATUS_URL = os.environ.get("CLIPROXY_STATUS_URL", "")
 
@@ -125,13 +128,30 @@ def automation(service):
                 "ttl": 0,
                 "notification_icon": "mdi:gauge",
                 **({"clickAction": STATUS_URL} if STATUS_URL else {}),
+                # Agent changes carry undo_id: an Undo button (see the automation below).
+                "actions": "{{ [{'action': '" + UNDO_PREFIX + "' ~ trigger.payload_json.undo_id, "
+                           "'title': 'Undo'}] if trigger.payload_json.undo_id is defined else [] }}",
             },
         }}],
     }
-    reply = requests.post(f"{HA}/api/config/automation/config/{AUTOMATION_ID}", json=config, timeout=30,
-                          headers={"Authorization": f"Bearer {os.environ['HASS_TOKEN']}"})
-    reply.raise_for_status()
-    print(f"automation {AUTOMATION_ID} saved ({reply.json().get('result')})")
+    undo = {
+        "alias": "CLIProxy usage undo",
+        "description": "Sends a tapped Undo on an agent-change notification back to cliproxy-usage "
+                       "(ha-listen, home_assistant.py).",
+        "mode": "queued",
+        "triggers": [{"trigger": "event", "event_type": "mobile_app_notification_action"}],
+        "conditions": [{"condition": "template", "value_template":
+                        "{{ (trigger.event.data.action | default('')).startswith('" + UNDO_PREFIX + "') }}"}],
+        "actions": [{"action": "mqtt.publish", "data": {
+            "topic": "cliproxy/usage/command",
+            "payload": "{{ {'undo': trigger.event.data.action[" + str(len(UNDO_PREFIX)) + ":]} | to_json }}",
+        }}],
+    }
+    for key, body in ((AUTOMATION_ID, config), (UNDO_AUTOMATION_ID, undo)):
+        reply = requests.post(f"{HA}/api/config/automation/config/{key}", json=body, timeout=30,
+                              headers={"Authorization": f"Bearer {os.environ['HASS_TOKEN']}"})
+        reply.raise_for_status()
+        print(f"automation {key} saved ({reply.json().get('result')})")
 
 
 def main():

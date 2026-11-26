@@ -654,7 +654,14 @@ put-back then moves to the new end. The page and CLI can always extend.
 Each change an agent makes this way also goes to the phone (with Home
 Assistant set up): "Agent changed usage settings", what it did and the
 words it quoted. The MCP server queues it in `agent-changes.jsonl`;
-`cliproxy-usage-ha.path` watches that file and `ha-publish` sends it. `usage_status` lists
+`cliproxy-usage-ha.path` watches that file and `ha-publish` sends it.
+The notification has an **Undo** button: Home Assistant publishes
+`{"undo": ID}` on `cliproxy/usage/command`, and `cliproxy-usage ha-listen`
+(`cliproxy-usage-ha-listen.service`, needs the broker password and the
+management key) puts the settings that change touched back to how they were
+before it, once, within 24 hours, and only if they have not changed since;
+the result replaces the notification. `scripts/setup-home-assistant.py
+automation SERVICE` saves both Home Assistant automations. `usage_status` lists
 pending put-backs, and replies name an end time they replace.
 
 - Enable it with `CLIPROXY_MCP=1` in the settings file and rerun

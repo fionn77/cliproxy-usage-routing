@@ -57,6 +57,8 @@ fi
 if [ -n "$(setting CLIPROXY_MQTT_HOST '')" ]; then
     systemctl --user enable cliproxy-usage-ha.path
     systemctl --user restart cliproxy-usage-ha.path
+    systemctl --user enable cliproxy-usage-ha-listen.service
+    systemctl --user restart cliproxy-usage-ha-listen.service
 else
     echo "cliproxy-usage-ha.path left disabled: CLIPROXY_MQTT_HOST is not set" >&2
 fi

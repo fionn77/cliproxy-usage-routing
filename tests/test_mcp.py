@@ -1,3 +1,4 @@
+import copy
 import json
 import tempfile
 import threading
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from usage_controller import agent_changes, home_assistant, mcp_server, settings
+from usage_controller import policy as policy_mod
 from tests.fixtures import sample_policy
 
 STATUS = {
@@ -324,6 +326,46 @@ class Tools(unittest.TestCase):
         self.assertEqual((five["min_remaining_pct"], five["pace"]), (30, False))
         self.assertEqual(self.policy["only"]["claude"], {"account": "", "until": ""})
         self.assertEqual(self.policy["restore"], [])
+
+    def test_undo_from_the_notification(self):
+        agent_changes.take()
+        agent_changes.sent()
+        self.policy["only"] = {"claude": {"account": "", "until": ""}}
+        self.policy["limits"]["claude-work"]["five_hour"] = {"enabled": True, "min_remaining_pct": 15}
+        before = copy.deepcopy(self.policy["limits"]["claude-work"])
+        with mock.patch.object(settings, "Management"), \
+                mock.patch.object(settings, "until_value", lambda text, *_: "2099-01-01T06:00+00:00"):
+            self.text(call("stop_below", {"account": "claude-work", "window": "five_hour", "percent": 50,
+                                          "until": "07:00"}))
+            self.text(call("use_only", {"account": "claude-work", "until": "07:00"}))
+        first, second = agent_changes.take()
+        agent_changes.sent()
+        event = home_assistant.agent_events([first])[0]
+        self.assertEqual(event["undo_id"], first["undo_id"])
+        self.assertEqual(event["tag"], f"cliproxy-agent-{first['undo_id']}")
+        self.assertIn("Tap Undo", event["message"])
+        api = mock.Mock()
+        # The floor change can be undone on its own; the Use only change stays.
+        note = home_assistant.handle_command(json.dumps({"undo": first["undo_id"]}).encode(),
+                                             lambda: self.policy, lambda: api)
+        self.assertEqual(note["title"], "Agent change undone")
+        self.assertEqual(note["tag"], event["tag"])
+        self.assertEqual(policy_mod.window_settings(self.policy["limits"]["claude-work"], "five_hour"),
+                         policy_mod.window_settings(before, "five_hour"))
+        self.assertEqual([e.get("provider") for e in self.policy["restore"]], [])
+        self.assertEqual(self.policy["only"]["claude"]["account"], "claude-work")
+        # Only once.
+        again = home_assistant.handle_command(json.dumps({"undo": first["undo_id"]}).encode(),
+                                              lambda: self.policy, lambda: api)
+        self.assertEqual(again["title"], "Undo not possible")
+        # Changed by hand since: not undone.
+        self.policy["only"]["claude"] = {"account": "claude-gmail", "until": ""}
+        note = home_assistant.handle_command(json.dumps({"undo": second["undo_id"]}).encode(),
+                                             lambda: self.policy, lambda: api)
+        self.assertEqual(note["title"], "Undo not possible")
+        self.assertIn("changed since", note["message"])
+        self.assertEqual(self.policy["only"]["claude"]["account"], "claude-gmail")
+        self.assertIsNone(home_assistant.handle_command(b"nonsense", lambda: self.policy, lambda: api))
 
     def test_bad_input_is_a_tool_error(self):
         reply = call("keep_to_pace", {"account": "claude-work", "points": 500})

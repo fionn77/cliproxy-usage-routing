@@ -38,6 +38,8 @@ STATE_PATH = controller.STATE_DIR / "home-assistant.json"
 DISCOVERY = "homeassistant"
 BASE = "cliproxy/usage"
 EVENT_TOPIC = f"{BASE}/event"
+# Home Assistant publishes {"undo": id} here when the notification's Undo is tapped.
+COMMAND_TOPIC = f"{BASE}/command"
 HEARTBEAT = 600          # seconds between unchanged state re-sends
 IMAGE_TOPIC = f"{BASE}/cards.png"
 IMAGE_REFRESH = 1800     # re-render unchanged cards so "as of" stays roughly current
@@ -428,9 +430,10 @@ def agent_events(items: list[dict]) -> list[dict]:
     for item in items:
         words = f" You said: “{item['words']}”." if item.get("words") else ""
         stamp = re.sub(r"[^0-9]", "", item.get("at", ""))[:14]
-        out.append(_event("agent_change", "Agent changed usage settings",
-                          f"{item.get('text', '')}{words} To undo: the Usage routing page, or tell an agent "
-                          "\"end it early\".", f"cliproxy-agent-{stamp}"))
+        undo = item.get("undo_id", "")
+        hint = " Tap Undo to put it back." if undo else " To undo: the Usage routing page."
+        out.append(_event("agent_change", "Agent changed usage settings", f"{item.get('text', '')}{words}{hint}",
+                          f"cliproxy-agent-{undo or stamp}", **({"undo_id": undo} if undo else {})))
     return out
 
 
@@ -487,6 +490,61 @@ def run(status: dict, state: dict, now: datetime, client: Client | None, credent
             sent[topic] = {"digest": digest(payload), "at": now.timestamp()}
     image = {"digest": image_digest, "at": now.timestamp()} if png else state.get("image", {})
     return {"sent": sent, "snapshot": snapshot, "image": image, "ok_at": now.isoformat(), "notified": len(notes)}
+
+
+def handle_command(payload: bytes, policy_loader, api_factory) -> dict | None:
+    """A command from Home Assistant -> the notification to send back (None: ignored)."""
+    from . import settings
+    try:
+        key = str(json.loads(payload)["undo"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    tag = f"cliproxy-agent-{key}"                 # replaces the change's own notification
+    item = agent_changes.pop_undo(key)
+    if item is None:
+        return _event("agent_undo", "Undo not possible", "That change is older than "
+                      f"{agent_changes.UNDO_HOURS} hours or was already undone.", tag)
+    try:
+        done, text = settings.undo(policy_loader(), item, api_factory())
+    except Exception as exc:                      # Management API down and the like
+        done, text = False, f"Not undone: {type(exc).__name__}: {exc}"
+    return _event("agent_undo", "Agent change undone" if done else "Undo not possible", text, tag)
+
+
+def listen() -> int:
+    """Run Home Assistant's commands (the Undo button) until the connection ends."""
+    host = os.environ.get("CLIPROXY_MQTT_HOST")
+    password = os.environ.get("CLIPROXY_MQTT_PASSWORD")
+    if not host or not password:
+        print("CLIPROXY_MQTT_HOST and CLIPROXY_MQTT_PASSWORD are needed (see README, Home Assistant)",
+              file=sys.stderr)
+        return 2
+    port = int(os.environ.get("CLIPROXY_MQTT_PORT", "1883"))
+    credentials = (os.environ.get("CLIPROXY_MQTT_USER", "cliproxy-usage"), password)
+    from .cli import load_policy
+    from .mgmt import Management
+    client = Client(host, port)
+    client.connect("cliproxy-usage-commands", *credentials)
+    client.subscribe(COMMAND_TOPIC)
+    print(f"listening on {COMMAND_TOPIC}", flush=True)
+    try:
+        for _topic, payload in client.messages():
+            note = handle_command(payload, lambda: load_policy("limit")[0], Management)
+            if note is None:
+                continue
+            print(f"{note['title']}: {note['message'][:120]}", flush=True)
+            sender = Client(host, port)
+            sender.connect("cliproxy-usage-undo", *credentials)
+            try:
+                sender.publish(EVENT_TOPIC, json.dumps(note), qos=1)
+            finally:
+                sender.close()
+    except (MQTTError, OSError) as exc:
+        print(f"connection ended: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        client.close()
+    return 0
 
 
 def main(test_event: bool = False) -> int:

@@ -11,11 +11,14 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import secrets
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 TEXT_MAX = 300
+UNDO_HOURS = 24          # how long a change can be undone from its notification
+UNDO_KEEP = 50
 
 
 def queue_path() -> Path:
@@ -40,9 +43,10 @@ def _locked():
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def record(tool: str, text: str, words: str = "", now: datetime | None = None) -> None:
+def record(tool: str, text: str, words: str = "", now: datetime | None = None, undo_id: str = "") -> None:
     line = {"tool": tool, "text": text[:TEXT_MAX], "words": (words or "")[:TEXT_MAX],
-            "at": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")}
+            "at": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
+            **({"undo_id": undo_id} if undo_id else {})}
     with _locked() as path:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a") as stream:
@@ -77,3 +81,50 @@ def take() -> list[dict]:
 
 def sent() -> None:
     _sending().unlink(missing_ok=True)
+
+
+# --- Undo: the settings before and after each change ---------------------------
+
+def _undo_path() -> Path:
+    return queue_path().with_name("agent-undo.json")
+
+
+def _undo_items(now: datetime) -> dict:
+    try:
+        items = json.loads(_undo_path().read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+    keep = {}
+    for key, item in items.items():
+        try:
+            if (now - datetime.fromisoformat(item["at"])).total_seconds() < UNDO_HOURS * 3600:
+                keep[key] = item
+        except (KeyError, TypeError, ValueError):
+            continue
+    return keep
+
+
+def _write_undo(items: dict) -> None:
+    fd = os.open(_undo_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump(items, stream)
+
+
+def save_undo(item: dict, now: datetime | None = None) -> str:
+    """Keep what is needed to undo one change; returns its id."""
+    now = now or datetime.now(timezone.utc)
+    with _locked():
+        items = _undo_items(now)
+        key = secrets.token_hex(6)
+        items[key] = {**item, "at": now.isoformat(timespec="seconds")}
+        _write_undo(dict(sorted(items.items(), key=lambda kv: kv[1]["at"])[-UNDO_KEEP:]))
+    return key
+
+
+def pop_undo(key: str, now: datetime | None = None) -> dict | None:
+    """The change to undo (removed, so it is undone once), or None when unknown or too old."""
+    with _locked():
+        items = _undo_items(now or datetime.now(timezone.utc))
+        item = items.pop(key, None)
+        _write_undo(items)
+    return item

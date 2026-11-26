@@ -703,6 +703,8 @@ def build_parser():
     p.add_argument("--host")
     p.add_argument("--port", type=int)
     sub.add_parser("dashboard-init", help="add missing switches and account limits to the dashboard's plugin config")
+    sub.add_parser("ha-listen", help="run Home Assistant's commands: the Undo button on agent-change notifications "
+                                     "(cliproxy-usage-ha-listen.service runs this)")
     p = sub.add_parser("ha-publish", help="mirror status.json to Home Assistant over MQTT (cliproxy-usage-ha.path runs this)")
     p.add_argument("--test-event", action="store_true", help="send one test phone notification instead")
     return parser
@@ -730,6 +732,9 @@ def main(argv=None):
     if args.command == "ha-publish":
         from . import home_assistant
         sys.exit(home_assistant.main(test_event=args.test_event))
+    if args.command == "ha-listen":
+        from . import home_assistant
+        sys.exit(home_assistant.listen())
     if args.command == "mcp":
         from . import mcp_server
         mcp_server.serve(args.host, args.port)

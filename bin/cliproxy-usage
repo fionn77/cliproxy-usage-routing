@@ -39,6 +39,9 @@ def needed(args) -> str | None:
         return None
     if args[0] == "ha-publish":
         return "CLIPROXY_MQTT_PASSWORD"
+    if args[0] == "ha-listen":               # both: one secret per pass through agent-secret
+        return next((v for v in ("CLIPROXY_MQTT_PASSWORD", "CLIPROXY_MANAGEMENT_KEY") if not os.environ.get(v)),
+                    None)
     return "CLIPROXY_MANAGEMENT_KEY" if args[0] in NEEDS_KEY else None
 
 

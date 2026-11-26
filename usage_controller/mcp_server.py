@@ -445,6 +445,25 @@ def tools() -> list[dict]:
 
 # Setting changes need the user's own words asking for a usage change: "continue where you left off" once made
 # an agent set an ended request again. Extending a temporary setting also needs words asking to extend.
+def _undo_scope(name: str, args: dict):
+    """(aliases, providers, settings before) a change can touch, for its Undo; None if unclear."""
+    try:
+        policy = _load_policy()
+        if name == "use_only":
+            aliases, providers = [], [settings.provider_of(policy, args["account"])]
+        elif name == "use_all_accounts":
+            target = args.get("provider") or ""
+            providers = [target if target in policy["providers"] else settings.provider_of(policy, target)] \
+                if target else list(policy["providers"])
+            aliases = []
+        else:
+            aliases = settings.targets(policy, args["account"])
+            providers = sorted({settings.provider_of(policy, a) for a in aliases}) if name == "end_early" else []
+        return aliases, providers, settings.snapshot(policy, aliases, providers)
+    except Exception:
+        return None
+
+
 # Every change an agent makes is sent to the phone (agent_changes.py, home_assistant.py).
 NOTIFY_TOOLS = ("spend_freely_until", "use_only", "use_all_accounts", "end_early", "keep_to_pace", "stop_below")
 ASKED_TOOLS = ("spend_freely_until", "use_only", "keep_to_pace", "stop_below")
@@ -518,6 +537,7 @@ def handle(message: dict) -> dict | None:
         if tool is None:
             return _error(id_, -32602, f"unknown tool {params.get('name')}")
         args = params.get("arguments") or {}
+        scope = _undo_scope(tool["name"], args) if tool["name"] in NOTIFY_TOOLS else None
         try:
             text, failed = tool["handler"](args), False
         except KeyError as exc:
@@ -528,9 +548,17 @@ def handle(message: dict) -> dict | None:
             text, failed = f"{type(exc).__name__}: {exc}", True
         if not failed and tool["name"] in NOTIFY_TOOLS:
             try:
-                agent_changes.record(tool["name"], text, str(args.get("user_words") or ""))
-            except OSError:
-                pass                             # the change stands; only its phone notice is lost
+                undo_id = ""
+                if scope:
+                    aliases, providers, before = scope
+                    after = settings.snapshot(_load_policy(), aliases, providers)
+                    if after != before:
+                        undo_id = agent_changes.save_undo({"tool": tool["name"], "text": text[:300],
+                                                           "aliases": aliases, "providers": providers,
+                                                           "before": before, "after": after})
+                agent_changes.record(tool["name"], text, str(args.get("user_words") or ""), undo_id=undo_id)
+            except Exception:                    # the change stands; only its notice or undo is lost
+                pass
         return _result(id_, {"content": [{"type": "text", "text": text}], "isError": failed})
     return _error(id_, -32601, f"method not found: {method}")
 

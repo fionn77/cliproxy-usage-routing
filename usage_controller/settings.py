@@ -3,6 +3,7 @@ source of truth, which also starts a settings run) and to the policy file (its
 fallback copy). Shared by the CLI and the MCP server."""
 from __future__ import annotations
 
+import copy
 import re
 from datetime import datetime, timedelta
 
@@ -364,3 +365,44 @@ def only_text(policy: dict, provider: str, now: datetime | None = None) -> str:
     else:
         end = "until switched off"
     return f"{provider}: only {rule['account']}, {end}"
+
+
+# --- Undo of one agent change --------------------------------------------------------
+
+def snapshot(policy: dict, aliases: list, providers: list) -> dict:
+    """The settings one change can touch: these accounts' window settings and
+    put-backs, these providers' Use only and put-backs (normalized, comparable)."""
+    return {"limits": {a: {w: policy_mod.window_settings(policy["limits"][a], w) for w in policy_mod.WINDOWS}
+                       for a in aliases if a in policy["limits"]},
+            "only": {p: {"account": ((policy.get("only") or {}).get(p) or {}).get("account", ""),
+                         "until": ((policy.get("only") or {}).get(p) or {}).get("until", "")} for p in providers},
+            "restore": [copy.deepcopy(e) for e in policy.get("restore", [])
+                        if e.get("account") in aliases or e.get("provider") in providers]}
+
+
+def undo(policy: dict, item: dict, api: Management) -> tuple[bool, str]:
+    """Put the settings back to `before`, if they are still as the change left
+    them (`after`). Returns (done, message)."""
+    aliases, providers = item["aliases"], item["providers"]
+    if snapshot(policy, aliases, providers) != item["after"]:
+        return False, ("Not undone: these settings have changed since (another change, the page, or a time "
+                       "limit that ended). Use the Usage routing page instead.")
+    before = item["before"]
+    for alias, windows in before["limits"].items():
+        if alias not in policy["limits"]:
+            continue
+        for window, cfg in windows.items():
+            current = policy_mod.window_settings(policy["limits"][alias], window)
+            changes = {k: v for k, v in cfg.items() if current.get(k) != v}
+            if changes:
+                apply_limit(policy, alias, window, changes, api, note=False)
+    for provider, only in before["only"].items():
+        if only["account"] and only["account"] in policy["limits"]:
+            set_only(policy, only["account"], only["until"], api)
+        else:
+            clear_only(policy, provider, api)
+    policy["restore"] = [e for e in policy.get("restore", [])
+                         if e.get("account") not in aliases and e.get("provider") not in providers] \
+        + copy.deepcopy(before["restore"])
+    policy_mod.save(policy)
+    return True, "Undone: " + item.get("text", "the change")

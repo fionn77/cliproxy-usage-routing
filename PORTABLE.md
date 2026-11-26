@@ -186,3 +186,9 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   notifications by `ha-publish`; `cliproxy-usage-ha.path` also watches that
   file at the default `~/.local/state/cliproxy-usage/` (adjust the unit if
   `CLIPROXY_USAGE_STATE` is moved).
+- 2026-11-26: One-tap Undo on agent-change notifications: new user unit
+  `cliproxy-usage-ha-listen.service` (`ha-listen`, enabled with the Home
+  Assistant mirror; needs both secrets), MQTT topic `cliproxy/usage/command`,
+  undo data in `agent-undo.json` in the state directory (24 hours), and a
+  second Home Assistant automation (`cliproxy_usage_undo`) from
+  `setup-home-assistant.py automation`.

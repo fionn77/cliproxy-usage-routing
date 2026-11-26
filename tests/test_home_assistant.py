@@ -104,6 +104,44 @@ class ClientRoundTrip(unittest.TestCase):
         client.close()
 
 
+class Subscribe(unittest.TestCase):
+    def test_subscribe_receives_and_acknowledges(self):
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        seen = {}
+
+        def broker():
+            conn, _ = server.accept()
+            peer = mqtt.Client("x")
+            peer.sock = conn
+            peer._packet()                                         # CONNECT
+            conn.sendall(b"\x20\x02\x00\x00")
+            kind, body = peer._packet()                            # SUBSCRIBE
+            seen["subscribe"] = (kind, body[4:4 + struct.unpack("!H", body[2:4])[0]].decode())
+            conn.sendall(b"\x90\x03" + body[:2] + b"\x01")
+            topic = b"cliproxy/usage/command"
+            payload = b'{"undo": "abc"}'
+            conn.sendall(mqtt.packet(0x32, struct.pack("!H", len(topic)) + topic + b"\x00\x07" + payload))
+            seen["puback"] = peer._packet()
+            conn.close()
+
+        thread = threading.Thread(target=broker, daemon=True)
+        thread.start()
+        client = mqtt.Client("127.0.0.1", server.getsockname()[1], timeout=5)
+        client.connect("cid", "user", "pw")
+        client.subscribe("cliproxy/usage/command")
+        messages = client.messages(ping_seconds=5)
+        self.assertEqual(next(messages), ("cliproxy/usage/command", b'{"undo": "abc"}'))
+        with self.assertRaises(mqtt.MQTTError):
+            next(messages)                                     # the broker closed the connection
+        client.close()
+        thread.join(5)
+        server.close()
+        self.assertEqual(seen["subscribe"], (0x82, "cliproxy/usage/command"))
+        self.assertEqual(seen["puback"], (0x40, b"\x00\x07"))
+
+
 class Model(unittest.TestCase):
     def test_statuses_and_summary(self):
         s = status(("codex", [acct("codex-plus", 97.0, 0.0, klass="exhausted"),
