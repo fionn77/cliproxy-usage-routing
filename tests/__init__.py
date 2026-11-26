@@ -4,5 +4,7 @@ import os
 import tempfile
 
 os.environ["CLIPROXY_USAGE_POLICY"] = os.path.join(tempfile.mkdtemp(prefix="cliproxy-usage-tests-"), "policy.json")
+os.environ["CLIPROXY_AGENT_CHANGES"] = os.path.join(tempfile.mkdtemp(prefix="cliproxy-usage-tests-"),
+                                                  "agent-changes.jsonl")
 # Expected times in the tests are written for this zone.
 os.environ["CLIPROXY_TIMEZONE"] = "Europe/Berlin"

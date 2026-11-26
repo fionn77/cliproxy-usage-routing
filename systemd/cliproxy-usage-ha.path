@@ -5,6 +5,9 @@ Description=Mirror CLIProxyAPI usage status to Home Assistant whenever it is rew
 
 [Path]
 PathChanged=@CLIPROXY_DIR@/usage-status/status.json
+# Settings changes agents made through the MCP endpoint (agent_changes.py; the
+# default CLIPROXY_USAGE_STATE), so their phone notice goes out at once.
+PathChanged=%h/.local/state/cliproxy-usage/agent-changes.jsonl
 Unit=cliproxy-usage-ha.service
 
 [Install]

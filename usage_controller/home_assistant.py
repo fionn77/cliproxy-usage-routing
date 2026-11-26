@@ -13,8 +13,10 @@ never the proxy, so a broken Home Assistant link cannot affect routing.
   retained): an account paused at its limit or used up, an account back, and
   a provider with no usable account left or usable again, and reset watch
   news (an announced, reported or banked reset; trackers down or back), and
-  an account's own banked reset (new, or expiring within two days unused). A
-  Home Assistant automation forwards them to the Companion app.
+  an account's own banked reset (new, or expiring within two days unused), and
+  every settings change an agent made through the MCP endpoint
+  (agent_changes.py). A Home Assistant automation forwards them to the
+  Companion app.
 
 State (~/.local/state/cliproxy-usage/home-assistant.json) keeps what was sent
 and the last snapshot events are compared with; it holds no credentials.
@@ -29,7 +31,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import controller, status_page
+from . import agent_changes, controller, status_page
 from .mqtt import Client, MQTTError
 
 STATE_PATH = controller.STATE_DIR / "home-assistant.json"
@@ -420,6 +422,18 @@ def events(before: dict, after: dict, now: datetime) -> list[dict]:
     return out
 
 
+def agent_events(items: list[dict]) -> list[dict]:
+    """One notification per change an agent made, with the user's words it quoted."""
+    out = []
+    for item in items:
+        words = f" You said: “{item['words']}”." if item.get("words") else ""
+        stamp = re.sub(r"[^0-9]", "", item.get("at", ""))[:14]
+        out.append(_event("agent_change", "Agent changed usage settings",
+                          f"{item.get('text', '')}{words} To undo: the Usage routing page, or tell an agent "
+                          "\"end it early\".", f"cliproxy-agent-{stamp}"))
+    return out
+
+
 def digest(payload) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -443,9 +457,11 @@ def plan(status: dict, state: dict, now: datetime) -> tuple[list, list, dict]:
     return messages, (events(before, providers, now) if before is not None else []), providers
 
 
-def run(status: dict, state: dict, now: datetime, client: Client | None, credentials: tuple) -> dict:
-    """Send what plan() asks for; returns the new state. Raises MQTTError/OSError."""
+def run(status: dict, state: dict, now: datetime, client: Client | None, credentials: tuple,
+        agent: list | None = None) -> dict:
+    """Send what plan() asks for, plus agent changes; returns the new state. Raises MQTTError/OSError."""
     messages, notes, snapshot = plan(status, state, now)
+    notes = notes + agent_events(agent or [])
     image_digest, image_wanted = image_due(snapshot, state, now)
     png = None
     if image_wanted:
@@ -499,14 +515,16 @@ def main(test_event: bool = False) -> int:
         print(f"no usable status file: {exc}", file=sys.stderr)
         return 0
     state = controller.load_state(STATE_PATH)
+    agent = agent_changes.take()
     try:
-        new = run(status, state, now, client, credentials)
+        new = run(status, state, now, client, credentials, agent)
     except (MQTTError, OSError) as exc:
         failing = state.get("failing_since") or now.isoformat()
         controller.save_state({**state, "failing_since": failing, "error": str(exc)}, STATE_PATH)
         down = (now - datetime.fromisoformat(failing)).total_seconds()
         print(f"Home Assistant publish failed for {down / 60:.0f} min: {exc}", file=sys.stderr)
         return 1 if down >= FAIL_AFTER else 0
+    agent_changes.sent()
     controller.save_state(new, STATE_PATH)
     if new["notified"]:
         print(f"sent {new['notified']} notification(s)")

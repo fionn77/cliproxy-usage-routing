@@ -647,7 +647,12 @@ usage, an account, a provider, a limit, pace, a floor or the like, as in
 "continue where you left off") are refused and nothing is written.
 Extending a temporary setting needs words that also ask to extend or
 continue ("continue the usage plan", "extend the usage until 9"); its
-put-back then moves to the new end. The page and CLI can always extend. `usage_status` lists
+put-back then moves to the new end. The page and CLI can always extend.
+
+Each change an agent makes this way also goes to the phone (with Home
+Assistant set up): "Agent changed usage settings", what it did and the
+words it quoted. The MCP server queues it in `agent-changes.jsonl`;
+`cliproxy-usage-ha.path` watches that file and `ha-publish` sends it. `usage_status` lists
 pending put-backs, and replies name an end time they replace.
 
 - Enable it with `CLIPROXY_MCP=1` in the settings file and rerun

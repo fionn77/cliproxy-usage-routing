@@ -19,6 +19,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import agent_changes
 from . import localtime
 from . import policy as policy_mod
 from . import settings, status_page
@@ -444,6 +445,8 @@ def tools() -> list[dict]:
 
 # Setting changes need the user's own words asking for a usage change: "continue where you left off" once made
 # an agent set an ended request again. Extending a temporary setting also needs words asking to extend.
+# Every change an agent makes is sent to the phone (agent_changes.py, home_assistant.py).
+NOTIFY_TOOLS = ("spend_freely_until", "use_only", "use_all_accounts", "end_early", "keep_to_pace", "stop_below")
 ASKED_TOOLS = ("spend_freely_until", "use_only", "keep_to_pace", "stop_below")
 USAGE_WORDS = ("usage", "use only", "freely", "limit", "account", "allowance", "quota", "pace", "floor", "percent",
                "%", "window", "claude", "codex", "nutzung", "kontingent", "frei")
@@ -514,14 +517,20 @@ def handle(message: dict) -> dict | None:
         tool = next((t for t in tools() if t["name"] == params.get("name")), None)
         if tool is None:
             return _error(id_, -32602, f"unknown tool {params.get('name')}")
+        args = params.get("arguments") or {}
         try:
-            text, failed = tool["handler"](params.get("arguments") or {}), False
+            text, failed = tool["handler"](args), False
         except KeyError as exc:
             text, failed = f"missing argument {exc.args[0]}", True
         except (ValueError, OSError) as exc:
             text, failed = str(exc), True
         except Exception as exc:                 # Management API errors and the like
             text, failed = f"{type(exc).__name__}: {exc}", True
+        if not failed and tool["name"] in NOTIFY_TOOLS:
+            try:
+                agent_changes.record(tool["name"], text, str(args.get("user_words") or ""))
+            except OSError:
+                pass                             # the change stands; only its phone notice is lost
         return _result(id_, {"content": [{"type": "text", "text": text}], "isError": failed})
     return _error(id_, -32601, f"method not found: {method}")
 

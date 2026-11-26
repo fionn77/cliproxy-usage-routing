@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from usage_controller import mcp_server, settings
+from usage_controller import agent_changes, home_assistant, mcp_server, settings
 from tests.fixtures import sample_policy
 
 STATUS = {
@@ -281,6 +281,25 @@ class Tools(unittest.TestCase):
         self.assertIn("claude-work five-hour: back to floor 15%", done)
         self.assertEqual(self.policy["limits"]["claude-work"]["five_hour"]["min_remaining_pct"], 15)
         self.assertEqual(self.policy["only"]["claude"], {"account": "claude-gmail", "until": ""})
+
+    def test_changes_are_queued_for_the_phone(self):
+        agent_changes.take()
+        agent_changes.sent()
+        with mock.patch.object(settings, "Management"):
+            self.text(call("stop_below", {"account": "claude-work", "percent": 10,
+                                          "user_words": "floor 10% for claude-work"}))
+            self.assertTrue(call("stop_below", {"account": "claude-work", "percent": 10,
+                                                "user_words": "go on"})["result"]["isError"])
+        self.text(call("usage_status"))
+        items = agent_changes.take()
+        self.assertEqual([(i["tool"], i["words"]) for i in items], [("stop_below", "floor 10% for claude-work")])
+        self.assertEqual(agent_changes.take(), items)         # kept until sent
+        agent_changes.sent()
+        self.assertEqual(agent_changes.take(), [])
+        event = home_assistant.agent_events(items)[0]
+        self.assertEqual(event["kind"], "agent_change")
+        self.assertIn("stops below 10% left", event["message"])
+        self.assertIn("You said: “floor 10% for claude-work”.", event["message"])
 
     def test_bad_input_is_a_tool_error(self):
         reply = call("keep_to_pace", {"account": "claude-work", "points": 500})

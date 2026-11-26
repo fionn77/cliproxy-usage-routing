@@ -49,7 +49,7 @@ confirmed on a fresh install.
 - Policy: `~/.config/cliproxy-usage/policy.json` (`CLIPROXY_USAGE_POLICY`):
   aliases (auth file names, which contain e-mail addresses), limits, order.
 - State: `~/.local/state/cliproxy-usage/` (`CLIPROXY_USAGE_STATE`):
-  `state.json` (including `auth_disabled`: per-account access-loss reason/time), `home-assistant.json`, `reset-watch.json` (reset watch: public posts, source health), locks.
+  `state.json` (including `auth_disabled`: per-account access-loss reason/time), `home-assistant.json`, `reset-watch.json` (reset watch: public posts, source health), `agent-changes.jsonl` (MCP changes waiting for their phone notice; `CLIPROXY_AGENT_CHANGES` overrides), locks.
 - Status page data: `CLIPROXY_DIR/usage-status/status.json`
   (`CLIPROXY_USAGE_STATUS`), readable by anyone who can reach the proxy port.
 
@@ -181,3 +181,8 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   default): the controller sets the proxy's `routing.session-affinity-ttl`
   through `PUT /v8/management/config/routing/session-affinity-ttl`; off leaves
   the proxy's own value alone.
+- 2026-11-26: Agent changes through the MCP endpoint are queued in
+  `agent-changes.jsonl` in the state directory and sent as phone
+  notifications by `ha-publish`; `cliproxy-usage-ha.path` also watches that
+  file at the default `~/.local/state/cliproxy-usage/` (adjust the unit if
+  `CLIPROXY_USAGE_STATE` is moved).
