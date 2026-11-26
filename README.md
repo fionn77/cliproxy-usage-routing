@@ -639,8 +639,15 @@ one returns). Spend-until times are cleared once they pass. The MCP endpoint
 refuses any request that would keep a temporary setting in force longer: a
 later spend-until or Use only end, an open-ended or used-up Use only over a
 timed one, or a lasting or later change to a field under a temporary one.
-Shortening is allowed, and `end_early` puts everything back now. Only the
-page (and the CLI) can extend a temporary setting. `usage_status` lists
+Shortening is allowed, and `end_early` puts everything back now.
+
+Every setting change through MCP also carries `user_words`, the user's
+latest message quoted. Words that ask for no usage change (no mention of
+usage, an account, a provider, a limit, pace, a floor or the like, as in
+"continue where you left off") are refused and nothing is written.
+Extending a temporary setting needs words that also ask to extend or
+continue ("continue the usage plan", "extend the usage until 9"); its
+put-back then moves to the new end. The page and CLI can always extend. `usage_status` lists
 pending put-backs, and replies name an end time they replace.
 
 - Enable it with `CLIPROXY_MCP=1` in the settings file and rerun

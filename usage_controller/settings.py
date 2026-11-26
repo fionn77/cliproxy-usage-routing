@@ -93,34 +93,60 @@ def _later(until: str, end: datetime) -> bool:
     return at is None or at > end
 
 
-ASK_USER = ("Agents cannot keep a temporary setting in force longer than asked; to extend it, the user changes "
-            "it on the Usage routing page, or it is ended first with end_early when the user asks for that.")
+ASK_USER = ("A temporary setting is extended only when the user's own words ask to extend or continue the "
+            "usage (or on the Usage routing page); ask the user.")
 
 
 def check_limit_change(policy: dict, alias: str, window: str, changes: dict, until: str,
-                       now: datetime) -> None:
+                       now: datetime, extend: bool = False) -> None:
     """Refuse a change that would outlast a temporary one still in force:
-    a later spend-until, a lasting change, or a temporary one ending later."""
+    a later spend-until, a lasting change, or a temporary one ending later.
+    With `extend` (the user asked to extend) it is allowed, and the values to
+    put back move to the new end."""
     cfg = policy_mod.window_settings(policy["limits"][alias], window)
-    if "pace_until" in changes and changes["pace_until"]:
+    if "pace_until" in changes and changes["pace_until"] and not extend:
         at = policy_mod.parse_time(cfg["pace_until"])
         if at and at > now and _later(changes["pace_until"], at):
             raise Refused(f"{alias} already spends freely until {_local(at)} ({window.replace('_', '-')}). "
                           + ASK_USER)
     keys = {k for k in changes if k in policy_mod.RESTORABLE}
-    ends = [policy_mod.parse_time(e["until"]) for e in policy.get("restore", [])
-            if e.get("account") == alias and e.get("window") == window and keys & set(e["values"])]
-    ends = [at for at in ends if at and at > now]
-    if keys and ends and _later(until, min(ends)):
-        raise Refused(f"{alias} has a temporary {window.replace('_', '-')} setting that ends {_local(min(ends))}; "
+    mine = [e for e in policy.get("restore", []) if e.get("account") == alias and e.get("window") == window
+            and keys & set(e["values"]) and (at := policy_mod.parse_time(e["until"])) and at > now]
+    later = [e for e in mine if _later(until, policy_mod.parse_time(e["until"]))]
+    if not later:
+        return
+    if not extend:
+        end = min(policy_mod.parse_time(e["until"]) for e in mine)
+        raise Refused(f"{alias} has a temporary {window.replace('_', '-')} setting that ends {_local(end)}; "
                       f"this change would {'outlast' if until else 'make it lasting beyond'} that. " + ASK_USER)
+    if until:
+        # The original values now come back at the new end (note_restore keeps them).
+        target = next((e for e in policy["restore"] if e.get("account") == alias and e.get("window") == window
+                       and e["until"] == until), None)
+        for entry in later:
+            if target is None:
+                entry["until"], target = until, entry
+            elif entry is not target:
+                for key, value in entry["values"].items():
+                    target["values"].setdefault(key, value)
+                policy["restore"].remove(entry)
 
 
-def check_only_change(policy: dict, provider: str, until: str, now: datetime) -> None:
-    """Refuse a Use only request that would run past an active timed one."""
+def check_only_change(policy: dict, provider: str, until: str, now: datetime, extend: bool = False) -> None:
+    """Refuse a Use only request that would run past an active timed one,
+    unless the user asked to extend: then what it replaced comes back at the
+    new end, or never when the new setting has no end time."""
     rule = policy_mod.only_rule(policy, provider, now)
-    if rule and rule["until"] and _later("" if until == policy_mod.ONLY_USED_UP else until, rule["until"]):
+    if not (rule and rule["until"] and _later("" if until == policy_mod.ONLY_USED_UP else until, rule["until"])):
+        return
+    if not extend:
         raise Refused(f"{provider}: use only {rule['account']} runs until {_local(rule['until'])}. " + ASK_USER)
+    old = (policy.get("only") or {}).get(provider, {}).get("until")
+    for entry in [e for e in policy.get("restore", []) if e.get("provider") == provider and e["until"] == old]:
+        if policy_mod.parse_time(until):
+            entry["until"] = until
+        else:
+            policy["restore"].remove(entry)
 
 
 def note_only_restore(policy: dict, provider: str, alias: str, until: str, now: datetime) -> None:
@@ -129,6 +155,8 @@ def note_only_restore(policy: dict, provider: str, alias: str, until: str, now: 
     rule = policy_mod.only_rule(policy, provider, now)
     if not rule or not policy_mod.parse_time(until) or (rule["account"] == alias and rule["until"]):
         return
+    if any(e.get("provider") == provider and e["until"] == until for e in policy.get("restore", [])):
+        return                                    # an extended one already brings back the original
     previous = dict((policy.get("only") or {}).get(provider) or {})
     policy.setdefault("restore", []).append({"provider": provider, "until": until,
                                              "only": {"account": previous.get("account", ""),

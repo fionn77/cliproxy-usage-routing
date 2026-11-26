@@ -31,6 +31,9 @@ STATUS = {
 
 
 def call(name, arguments=None, id_=1):
+    arguments = dict(arguments or {})
+    if name in mcp_server.ASKED_TOOLS:
+        arguments.setdefault("user_words", "set the usage for claude as asked")
     return mcp_server.handle({"jsonrpc": "2.0", "id": id_, "method": "tools/call",
                               "params": {"name": name, "arguments": arguments or {}}})
 
@@ -239,6 +242,45 @@ class Tools(unittest.TestCase):
         self.assertEqual(self.policy["restore"], [])
         self.assertEqual(self.policy["only"]["claude"], {"account": "", "until": ""})
         self.assertEqual(self.policy["limits"]["claude-work"]["weekly"]["pace_until"], "")
+
+    def test_words_that_do_not_ask_for_usage_are_refused(self):
+        with mock.patch.object(settings, "Management") as mgmt,                 mock.patch.object(settings, "until_value",
+                                  lambda text, *_: "" if text == "off" else "2099-01-01T16:00+00:00"):
+            for words in ("Continue where you left off now.", "go on", ""):
+                reply = call("spend_freely_until", {"account": "claude-work", "time": "17:00", "user_words": words})
+                self.assertTrue(reply["result"]["isError"], words)
+                self.assertIn("do not ask for a usage change", reply["result"]["content"][0]["text"])
+            self.assertTrue(call("use_only", {"account": "claude-work", "user_words": "continue"})["result"]["isError"])
+            mgmt.return_value.patch_plugin_config.assert_not_called()
+            self.text(call("spend_freely_until", {"account": "claude-work", "time": "17:00",
+                                                  "user_words": "continue the usage plan"}))
+            # Switching off needs no words.
+            self.text(call("spend_freely_until", {"account": "claude-work", "time": "off", "user_words": ""}))
+
+    def test_words_asking_to_extend_allow_it(self):
+        self.policy["only"] = {"claude": {"account": "claude-gmail", "until": ""}}
+        self.policy["limits"]["claude-work"]["five_hour"] = {"enabled": True, "min_remaining_pct": 15}
+        times = {"07:00": "2099-01-01T06:00+00:00", "09:00": "2099-01-01T08:00+00:00"}
+        args = {"account": "claude-work", "window": "five_hour"}
+        extend = "extend the usage until 9"
+        with mock.patch.object(settings, "Management"),                 mock.patch.object(settings, "until_value", lambda text, *_: times[text]):
+            self.text(call("spend_freely_until", {"account": "claude-work", "time": "07:00"}))
+            self.text(call("use_only", {"account": "claude-work", "until": "07:00"}))
+            self.text(call("stop_below", {**args, "percent": 50, "until": "07:00"}))
+            self.assertTrue(call("spend_freely_until", {"account": "claude-work", "time": "09:00"})["result"]["isError"])
+            self.text(call("spend_freely_until", {"account": "claude-work", "time": "09:00", "user_words": extend}))
+            self.text(call("use_only", {"account": "claude-work", "until": "09:00", "user_words": extend}))
+            self.text(call("stop_below", {**args, "percent": 50, "until": "09:00", "user_words": extend}))
+        self.assertEqual(sorted(e["until"] for e in self.policy["restore"]),
+                         ["2099-01-01T08:00+00:00", "2099-01-01T08:00+00:00"])
+        api = mock.Mock()
+        self.assertEqual(settings.end_temporary(self.policy, datetime(2099, 1, 1, 7, tzinfo=timezone.utc), api),
+                         ([], []))
+        done, _ = settings.end_temporary(self.policy, datetime(2099, 1, 1, 8, 1, tzinfo=timezone.utc), api)
+        self.assertIn("claude: back to use only claude-gmail until switched off", done)
+        self.assertIn("claude-work five-hour: back to floor 15%", done)
+        self.assertEqual(self.policy["limits"]["claude-work"]["five_hour"]["min_remaining_pct"], 15)
+        self.assertEqual(self.policy["only"]["claude"], {"account": "claude-gmail", "until": ""})
 
     def test_bad_input_is_a_tool_error(self):
         reply = call("keep_to_pace", {"account": "claude-work", "points": 500})

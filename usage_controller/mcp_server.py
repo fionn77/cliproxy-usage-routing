@@ -195,12 +195,13 @@ def tool_spend_freely_until(args: dict) -> str:
         policy = _load_policy()
         aliases = settings.targets(policy, args["account"])
         until = settings.until_value(str(args.get("time", "")))
+        extend = _asked(policy, args) if until else False      # switching off is always fine
         before = _status_at()
         replaced = ""
         now = datetime.now(timezone.utc)
         for alias in aliases:
             for window in windows:
-                settings.check_limit_change(policy, alias, window, {"pace_until": until}, "", now)
+                settings.check_limit_change(policy, alias, window, {"pace_until": until}, "", now, extend)
         for alias in aliases:
             for window in windows:
                 old = policy_mod.window_settings(policy["limits"][alias], window)["pace_until"]
@@ -236,7 +237,7 @@ def tool_keep_to_pace(args: dict) -> str:
         policy = _load_policy()
         aliases = settings.targets(policy, args["account"])
         until = _temporary(args)
-        _check(policy, aliases, window, changes, until)
+        _check(policy, aliases, window, changes, until, _asked(policy, args))
         before = _status_at()
         for alias in aliases:
             settings.apply_limit(policy, alias, window, changes, until=until)
@@ -249,11 +250,15 @@ def tool_keep_to_pace(args: dict) -> str:
     return "\n".join(lines)
 
 
-def _check(policy: dict, aliases: list, window: str, changes: dict, until: str) -> None:
+def _check(policy: dict, aliases: list, window: str, changes: dict, until: str, extend: bool) -> None:
     """Refuse the whole request when any account would keep a temporary setting too long."""
     now = datetime.now(timezone.utc)
+    if not extend:                     # check all first, so a refusal writes nothing
+        for alias in aliases:
+            settings.check_limit_change(policy, alias, window, changes, until, now)
+        return
     for alias in aliases:
-        settings.check_limit_change(policy, alias, window, changes, until, now)
+        settings.check_limit_change(policy, alias, window, changes, until, now, True)
 
 
 def _until_text(policy: dict, alias: str, window: str) -> str:
@@ -278,7 +283,7 @@ def tool_stop_below(args: dict) -> str:
         policy = _load_policy()
         aliases = settings.targets(policy, args["account"])
         until = _temporary(args)
-        _check(policy, aliases, window, changes, until)
+        _check(policy, aliases, window, changes, until, _asked(policy, args))
         before = _status_at()
         for alias in aliases:
             settings.apply_limit(policy, alias, window, changes, until=until)
@@ -292,11 +297,12 @@ def tool_use_only(args: dict) -> str:
     with WRITE_LOCK:
         policy = _load_policy()
         until = settings.only_until(str(args.get("until") or ""))
+        extend = _asked(policy, args)
         before = _status_at()
         settings.check_account(policy, alias)
         provider = settings.provider_of(policy, alias)
         now = datetime.now(timezone.utc)
-        settings.check_only_change(policy, provider, until, now)
+        settings.check_only_change(policy, provider, until, now, extend)
         old = (policy.get("only") or {}).get(provider, {}).get("until") or ""
         replaced = _replaced(old, until, "the Use only end time")
         settings.note_only_restore(policy, provider, alias, until, now)
@@ -349,9 +355,9 @@ WINDOW = {"type": "string", "enum": ["weekly", "five_hour"], "default": "weekly"
           "description": "Usage window; weekly unless the user means the 5-hour window."}
 # Agents once moved a "until 7" to 17:00 and later set an ended request again.
 EXACT_TIME = (" Use exactly the time the user gave; if it is unclear, ask instead of guessing. A temporary setting "
-              "can be shortened or ended early (end_early) but never extended here: a request that would keep one "
-              "in force past its time is refused, and only the user can extend it on the Usage routing page. "
-              "Never set something again after its time has passed unless the user asks in their latest message.")
+              "can be shortened or ended early (end_early); a request that would keep one in force past its time "
+              "is refused unless user_words ask to extend or continue the usage. Never set something again after "
+              "its time has passed unless the user's latest message asks for it.")
 TEMPORARY = {"type": "string",
              "description": "HH:MM or ISO time: make this change temporary; at that time the previous value is "
                             "put back automatically. Give it whenever the change serves a request that has an end "
@@ -361,7 +367,7 @@ TEMPORARY = {"type": "string",
 
 def tools() -> list[dict]:
     zone = _zone()
-    return [
+    found = [
         {"name": "usage_status", "handler": tool_usage_status,
          "description": "Show every account's usage left (5-hour and weekly), reset times, pace, limits, which "
                         "account new conversations start on, and any Use only setting. Read this before changing "
@@ -427,6 +433,46 @@ def tools() -> list[dict]:
                          "properties": {"account": ACCOUNTS, "window": WINDOW, "until": TEMPORARY,
                                         "percent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}},
     ]
+    for tool in found:
+        if tool["name"] in ASKED_TOOLS:
+            tool["description"] += USER_WORDS_RULE
+            schema = tool["inputSchema"]
+            schema["properties"]["user_words"] = USER_WORDS
+            schema["required"] = [*schema["required"], "user_words"]
+    return found
+
+
+# Setting changes need the user's own words asking for a usage change: "continue where you left off" once made
+# an agent set an ended request again. Extending a temporary setting also needs words asking to extend.
+ASKED_TOOLS = ("spend_freely_until", "use_only", "keep_to_pace", "stop_below")
+USAGE_WORDS = ("usage", "use only", "freely", "limit", "account", "allowance", "quota", "pace", "floor", "percent",
+               "%", "window", "claude", "codex", "nutzung", "kontingent", "frei")
+EXTEND_WORDS = ("extend", "continue", "longer", "prolong", "keep going", "keep using", "carry on", "verlänger",
+                "weiter", "länger")
+USER_WORDS = {"type": "string",
+              "description": "The user's own words from their latest message that ask for this, quoted exactly."}
+USER_WORDS_RULE = (" user_words must quote the user's latest message. A request whose words do not ask for a usage "
+                   "change ('continue where you left off', 'go on') is refused: ask the user instead. Extending a "
+                   "temporary setting also needs words asking to extend or continue the usage.")
+
+
+def _words(policy: dict, text: str) -> tuple[bool, bool]:
+    """(asks for a usage change, asks to extend or continue one) in the user's words."""
+    text = " ".join(str(text or "").lower().split())
+    names = set(policy.get("limits", {})) | {part for alias in policy.get("limits", {})
+                                             for part in alias.split("-") if len(part) > 2}
+    usage = any(w in text for w in USAGE_WORDS) or any(n in text for n in names)
+    return usage, usage and any(w in text for w in EXTEND_WORDS)
+
+
+def _asked(policy: dict, args: dict) -> bool:
+    """Refuse unless the user's words ask for a usage change; returns whether they ask to extend."""
+    usage, extend = _words(policy, args.get("user_words", ""))
+    if not usage:
+        raise settings.Refused("The user's words do not ask for a usage change, so nothing was changed. Only "
+                               "change or continue usage settings when the user's latest message says so (for "
+                               "example 'continue the usage plan', 'use john freely until 7'); ask the user.")
+    return extend
 
 
 # --- JSON-RPC ----------------------------------------------------------------
@@ -455,9 +501,11 @@ def handle(message: dict) -> dict | None:
                                              f"user asks. Times are {_zone()}. Use exactly the time the user gives. "
                                              "Requests with an end time are put back to the previous state "
                                              "automatically at that time; give every limit changed for such a "
-                                             "request the same `until`. Requests that would keep a temporary "
-                                             "setting in force longer are refused: only the user can extend one, "
-                                             "on the Usage routing page."})
+                                             "request the same `until`. Every setting change quotes the user's "
+                                             "words (user_words); words that do not ask for a usage change, such "
+                                             "as 'continue where you left off', are refused, and extending a "
+                                             "temporary setting needs words asking to extend or continue the "
+                                             "usage."})
     if method == "ping":
         return _result(id_, {})
     if method == "tools/list":
