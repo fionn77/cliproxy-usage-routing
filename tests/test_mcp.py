@@ -5,6 +5,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -128,6 +129,50 @@ class Tools(unittest.TestCase):
             self.assertIn("claude-work, claude-gmail: stops below 10%",
                           self.text(call("stop_below", {"account": "claude", "percent": 10})))
         self.assertTrue(call("keep_to_pace", {"account": "gemini"})["result"]["isError"])
+
+    def test_a_temporary_floor_is_put_back(self):
+        self.policy["limits"]["claude-work"]["five_hour"] = {"enabled": True, "min_remaining_pct": 15}
+        with mock.patch.object(settings, "Management"), \
+                mock.patch.object(settings, "until_value", lambda text: "2026-11-24T06:30+00:00" if text else ""):
+            text = self.text(call("stop_below", {"account": "claude-work", "window": "five_hour",
+                                                 "percent": 50, "until": "07:30"}))
+            self.assertIn("stops below 50% left in the five-hour window until Tue 07:30, then back to floor 15%",
+                          text)
+            # A second temporary change keeps the original value to go back to.
+            self.text(call("stop_below", {"account": "claude-work", "window": "five_hour",
+                                          "percent": 60, "until": "07:30"}))
+        self.assertEqual(self.policy["restore"], [{"account": "claude-work", "window": "five_hour",
+                                                   "until": "2026-11-24T06:30+00:00",
+                                                   "values": {"enabled": True, "min_remaining_pct": 15}}])
+        api = mock.Mock()
+        before = datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc)
+        self.assertEqual(settings.end_temporary(self.policy, before, api), ([], []))
+        done, errors = settings.end_temporary(self.policy, datetime(2026, 11, 24, 6, 31, tzinfo=timezone.utc), api)
+        self.assertEqual((done, errors), (["claude-work five-hour: back to floor 15%"], []))
+        api.patch_plugin_config.assert_called_once_with(
+            "usage-routing", {"limit_claude_work_five_hour": True, "limit_claude_work_five_hour_pct": 15})
+        self.assertEqual(self.policy["restore"], [])
+        self.assertEqual(self.policy["limits"]["claude-work"]["five_hour"]["min_remaining_pct"], 15)
+
+    def test_a_lasting_change_drops_the_temporary_one(self):
+        with mock.patch.object(settings, "Management"), \
+                mock.patch.object(settings, "until_value", lambda text: "2026-11-24T06:30+00:00" if text else ""):
+            self.text(call("keep_to_pace", {"account": "claude-work", "on": True, "until": "07:30"}))
+            self.assertEqual(len(self.policy["restore"]), 1)
+            self.text(call("keep_to_pace", {"account": "claude-work", "on": False}))
+        self.assertEqual(self.policy["restore"], [])
+
+    def test_expired_spend_until_is_cleared_and_replacements_named(self):
+        self.policy["limits"]["claude-work"]["weekly"] = {"pace_until": "2026-11-24T06:30+00:00"}
+        api = mock.Mock()
+        done, _ = settings.end_temporary(self.policy, datetime(2026, 11, 24, 7, 0, tzinfo=timezone.utc), api)
+        self.assertEqual(done, ["claude-work weekly: spend freely ended"])
+        api.patch_plugin_config.assert_called_once_with("usage-routing", {"limit_claude_work_weekly_pace_until": ""})
+        self.policy["limits"]["claude-work"]["weekly"]["pace_until"] = "2099-01-01T06:30+00:00"
+        with mock.patch.object(settings, "Management"), \
+                mock.patch.object(settings, "until_value", lambda text: "2099-01-01T16:00+00:00"):
+            text = self.text(call("spend_freely_until", {"account": "claude-work", "time": "17:00"}))
+        self.assertIn("This replaces claude-work's spend-until time Thu 07:30.", text)
 
     def test_bad_input_is_a_tool_error(self):
         reply = call("keep_to_pace", {"account": "claude-work", "points": 500})

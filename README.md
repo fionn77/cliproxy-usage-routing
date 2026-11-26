@@ -630,6 +630,16 @@ allowance at 07:00 in one call. The setting tools also take a provider (`claude`
 account running free when another pauses. They never return credentials, auth file names or
 e-mail addresses.
 
+Time-limited requests end on their own. `stop_below` and `keep_to_pace` take
+an optional `until`: the values they replace are kept in the policy file's
+`restore` list, and the controller puts them back at that time (a second
+temporary change keeps the first one's original values; a lasting change to
+the same field drops them). The controller also clears spend-until times
+once they have passed. The tool descriptions tell agents to use exactly the
+time the user gave, and never to extend or re-apply a setting whose time has
+passed unless asked again; replies say when a change replaces an end time
+still ahead, and `usage_status` lists pending put-backs.
+
 - Enable it with `CLIPROXY_MCP=1` in the settings file and rerun
   `scripts/install.sh` (`cliproxy-usage-mcp.service`). It listens on
   `CLIPROXY_MCP_HOST:CLIPROXY_MCP_PORT`, default `127.0.0.1:8318`.

@@ -93,6 +93,11 @@ DEFAULTS = {
     # floor and pace wait until then, and the account pauses whenever a
     # request could land in a 5-hour window still open at that time.
     "limits": {},
+    # Temporary limit changes: {"account", "window", "until": ISO time,
+    # "values": {field: value it replaced}}. When `until` passes, the
+    # controller puts those values back and drops the entry; a lasting change
+    # to the same field drops it from here (settings.py).
+    "restore": [],
     # Reset overrides: {"account", "window": five_hour|weekly, "resets_at", "note"}.
     "overrides": [],
     # Anthropic's usage endpoint answers 429 when polled every minute or faster
@@ -165,6 +170,8 @@ WINDOW_SECONDS = {"five_hour": 5 * 3600, "weekly": 7 * 24 * 3600}
 # window): the page's pace marks use this figure; each window's `pace` limit
 # starts with it and can set its own (`pace_tolerance_pct`).
 PACE_TOLERANCE_PCT = 5
+# Window fields a temporary change can set and have put back afterwards.
+RESTORABLE = ("enabled", "min_remaining_pct", "pace", "pace_tolerance_pct")
 
 
 def window_settings(limit: dict | None, window: str) -> dict:
@@ -507,6 +514,14 @@ def validate(policy: dict) -> None:
         pct = limit.get("min_remaining_pct")
         if isinstance(pct, bool) or not isinstance(pct, int) or not 0 <= pct <= 100:
             raise ValueError(f"limits.{alias}.min_remaining_pct must be a whole number 0-100")
+    restore = policy.get("restore", [])
+    if not isinstance(restore, list):
+        raise ValueError("restore must be a list")
+    for item in restore:
+        if not isinstance(item, dict) or item.get("window") not in WINDOWS or not isinstance(item.get("account"), str) \
+                or parse_time(item.get("until")) is None or not isinstance(item.get("values"), dict) \
+                or any(k not in RESTORABLE for k in item["values"]):
+            raise ValueError("restore entries are {account, window, until: ISO time, values: {field: value}}")
     for item in policy.get("overrides", []):
         if item.get("window") not in ("five_hour", "weekly"):
             raise ValueError("override window must be five_hour or weekly")

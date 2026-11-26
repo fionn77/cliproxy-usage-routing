@@ -93,6 +93,14 @@ def status_text(status: dict | None = None) -> str:
             if acct.get("limit"):
                 parts.append(f"limits: {acct['limit']}")
             lines.append(f"- {acct['account']} [{state}]: " + "; ".join(parts))
+    try:
+        restore = policy_mod.load().get("restore", [])
+    except (OSError, ValueError):
+        restore = []
+    for item in restore:
+        at = policy_mod.parse_time(item["until"]).astimezone(localtime.LOCAL)
+        lines.append(f"Temporary: {item['account']} {item['window'].replace('_', '-')} goes back to "
+                     f"{settings.window_values_text(item['values'])} at {at:%a %H:%M}.")
     return "\n".join(lines)
 
 
@@ -132,6 +140,24 @@ def _window(value) -> str:
     return value
 
 
+def _local_text(iso: str) -> str:
+    return f"{datetime.fromisoformat(iso).astimezone(localtime.LOCAL):%a %H:%M}"
+
+
+def _temporary(args: dict) -> str:
+    """The optional `until` of a limit change: "" (lasting) or an ISO time."""
+    return settings.until_value(str(args.get("until") or ""))
+
+
+def _replaced(old: str, new: str, what: str) -> str:
+    """Say when a setting replaces a different time still ahead, so an
+    unasked extension is visible to the user."""
+    at = policy_mod.parse_time(old)
+    if not at or at <= datetime.now(timezone.utc) or old == new:
+        return ""
+    return f" This replaces {what} {_local_text(old)}."
+
+
 def tool_usage_status(args: dict) -> str:
     return status_text()
 
@@ -166,13 +192,16 @@ def tool_spend_freely_until(args: dict) -> str:
         aliases = settings.targets(policy, args["account"])
         until = settings.until_value(str(args.get("time", "")))
         before = _status_at()
+        replaced = ""
         for alias in aliases:
             for window in windows:
+                old = policy_mod.window_settings(policy["limits"][alias], window)["pace_until"]
+                replaced = replaced or _replaced(old, until, f"{alias}'s spend-until time")
                 settings.apply_limit(policy, alias, window, {"pace_until": until})
     late = "" if _wait_applied(before) else " (Saved; the controller has not run yet.)"
     if not until:
         label = " and ".join(w.replace("_", "-") for w in windows)
-        return f"{', '.join(aliases)}: spend freely switched off ({label})." + late
+        return f"{', '.join(aliases)}: spend freely switched off ({label})." + late + replaced
     at = datetime.fromisoformat(until).astimezone(localtime.LOCAL)
     lines = []
     for alias in aliases:
@@ -184,7 +213,7 @@ def tool_spend_freely_until(args: dict) -> str:
         if "five_hour" in windows:
             text += full_budget(alias, at)
         lines.append(text)
-    return "\n".join(lines) + late
+    return "\n".join(lines) + late + replaced
 
 
 def tool_keep_to_pace(args: dict) -> str:
@@ -198,16 +227,24 @@ def tool_keep_to_pace(args: dict) -> str:
     with WRITE_LOCK:
         policy = _load_policy()
         aliases = settings.targets(policy, args["account"])
+        until = _temporary(args)
         before = _status_at()
         for alias in aliases:
-            settings.apply_limit(policy, alias, window, changes)
+            settings.apply_limit(policy, alias, window, changes, until=until)
     _wait_applied(before)
     lines = []
     for alias in aliases:
         cfg = policy_mod.window_settings(policy["limits"][alias], window)
         state = f"on, at most {cfg['pace_tolerance_pct']} points over even pace" if cfg["pace"] else "off"
-        lines.append(f"{alias}: keep to pace ({window.replace('_', '-')}) {state}.")
+        lines.append(f"{alias}: keep to pace ({window.replace('_', '-')}) {state}" + _until_text(policy, alias, window) + ".")
     return "\n".join(lines)
+
+
+def _until_text(policy: dict, alias: str, window: str) -> str:
+    item = next((e for e in policy.get("restore", []) if e["account"] == alias and e["window"] == window), None)
+    if not item:
+        return ""
+    return f" until {_local_text(item['until'])}, then back to {settings.window_values_text(item['values'])}"
 
 
 def tool_stop_below(args: dict) -> str:
@@ -222,12 +259,13 @@ def tool_stop_below(args: dict) -> str:
     with WRITE_LOCK:
         policy = _load_policy()
         aliases = settings.targets(policy, args["account"])
+        until = _temporary(args)
         before = _status_at()
         for alias in aliases:
-            settings.apply_limit(policy, alias, window, changes)
+            settings.apply_limit(policy, alias, window, changes, until=until)
     _wait_applied(before)
     return f"{', '.join(aliases)}: " + (f"stops below {percent}% left" if percent is not None else "no fixed floor") + \
-        f" in the {window.replace('_', '-')} window."
+        f" in the {window.replace('_', '-')} window" + _until_text(policy, aliases[0], window) + "."
 
 
 def tool_use_only(args: dict) -> str:
@@ -236,13 +274,15 @@ def tool_use_only(args: dict) -> str:
         policy = _load_policy()
         until = settings.only_until(str(args.get("until") or ""))
         before = _status_at()
+        old = (policy.get("only") or {}).get(settings.provider_of(policy, alias), {}).get("until") or ""
+        replaced = _replaced(old, until, "the Use only end time")
         provider = settings.set_only(policy, alias, until)
     applied = _wait_applied(before)
     text = settings.only_text(policy, provider) + "; the other accounts of that provider are paused."
     acct = _account_row(alias)
     if acct and (acct.get("stopped") or not acct.get("enabled")):
         text += f" Note: {alias} itself is paused right now ({'; '.join(acct.get('reasons') or ['off'])})."
-    return text + ("" if applied else " (Saved; the controller has not run yet.)")
+    return text + replaced + ("" if applied else " (Saved; the controller has not run yet.)")
 
 
 def tool_use_all_accounts(args: dict) -> str:
@@ -265,6 +305,15 @@ ACCOUNTS = {"type": "string", "description": "Account alias as shown by usage_st
                                             "provider (claude, codex) to set every account of it."}
 WINDOW = {"type": "string", "enum": ["weekly", "five_hour"], "default": "weekly",
           "description": "Usage window; weekly unless the user means the 5-hour window."}
+# Agents once moved a "until 7" to 17:00 and later set an ended request again.
+EXACT_TIME = (" Use exactly the time the user gave. Never choose another time, extend one, or set a setting "
+              "again after its time has passed, unless the user asks for that in their latest message; if it is "
+              "unclear, ask instead of guessing.")
+TEMPORARY = {"type": "string",
+             "description": "HH:MM or ISO time: make this change temporary; at that time the previous value is "
+                            "put back automatically. Give it whenever the change serves a request that has an end "
+                            "time ('until 7', 'for tonight'), with that same time. Leave it out only for a lasting "
+                            "change."}
 
 
 def tools() -> list[dict]:
@@ -286,7 +335,7 @@ def tools() -> list[dict]:
                         "'fresh at 7'): the 5-hour floor and pace are suspended until then and apply again after, "
                         "and the account starts no new 5-hour window in the last 5 hours before it. "
                         f"Times are {zone}: HH:MM means its next occurrence; an ISO time with offset is also "
-                        "accepted; 'off' removes it.",
+                        "accepted; 'off' removes it." + EXACT_TIME,
          "inputSchema": {"type": "object", "required": ["account", "time"], "additionalProperties": False,
                          "properties": {"account": ACCOUNTS,
                                         "time": {"type": "string", "description": "HH:MM, ISO time, or off."},
@@ -300,7 +349,7 @@ def tools() -> list[dict]:
          "description": "Use only this account for its provider: its other accounts are paused and resumed when "
                         f"this ends. until: empty (until switched off), 'used-up' (until this account is used up "
                         f"or stopped by its own limits, then the others take over), or a time (HH:MM in {zone}, "
-                        "or ISO). Combine with spend_freely_until for 'use only john freely until 7'.",
+                        "or ISO). Combine with spend_freely_until for 'use only john freely until 7'." + EXACT_TIME,
          "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
                          "properties": {"account": ACCOUNT,
                                         "until": {"type": "string", "description": "'', 'used-up', HH:MM or ISO time."}}}},
@@ -313,17 +362,19 @@ def tools() -> list[dict]:
          "description": "Switch Keep to pace on or off for an account's window: while on, the account is paused "
                         "whenever it has used more than `points` (default 5) more of the window than the time gone "
                         "by, and resumed as soon as time catches up. `points` also sets how far over pace "
-                        "spend_freely_until may end. A provider (claude, codex) sets every account of it.",
+                        "spend_freely_until may end. A provider (claude, codex) sets every account of it. With `until` "
+                        "the change is temporary and undone at that time." + EXACT_TIME,
          "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
-                         "properties": {"account": ACCOUNTS, "window": WINDOW,
+                         "properties": {"account": ACCOUNTS, "window": WINDOW, "until": TEMPORARY,
                                         "on": {"type": "boolean", "default": True},
                                         "points": {"type": "integer", "minimum": 0, "maximum": 100}}}},
         {"name": "stop_below", "handler": tool_stop_below,
          "description": "Set a fixed floor: pause an account while less than `percent` of the window is left "
                         "(resumed after the reset). percent null switches the floor off. A provider (claude, codex) "
-                        "sets every account of it.",
+                        "sets every account of it. With `until` the change is temporary and the previous floor "
+                        "comes back at that time." + EXACT_TIME,
          "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
-                         "properties": {"account": ACCOUNTS, "window": WINDOW,
+                         "properties": {"account": ACCOUNTS, "window": WINDOW, "until": TEMPORARY,
                                         "percent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}},
     ]
 
@@ -351,7 +402,10 @@ def handle(message: dict) -> dict | None:
                              "capabilities": {"tools": {"listChanged": False}}, "serverInfo": SERVER,
                              "instructions": "Account usage routing for the CLIProxyAPI subscription pool. Use "
                                              "usage_status to see accounts, then the setting tools to do what the "
-                                             f"user asks. Times are {_zone()}."})
+                                             f"user asks. Times are {_zone()}. Use exactly the time the user gives "
+                                             "and never extend or re-apply a setting whose time has passed unless "
+                                             "they ask again. A limit changed for a request with an end time gets "
+                                             "that `until`, so it is put back afterwards."})
     if method == "ping":
         return _result(id_, {})
     if method == "tools/list":

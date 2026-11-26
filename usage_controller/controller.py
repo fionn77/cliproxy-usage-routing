@@ -27,6 +27,7 @@ from . import localtime
 from . import policy as policy_mod
 from . import banked as banked_mod
 from . import reset_watch
+from . import settings
 from . import usage as usage_mod
 from .mgmt import Management, ManagementError
 from .scoring import Account, Usage, decide, only_holds, over_limit
@@ -465,6 +466,9 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
         state["usage_checked_at"] = poll_state["usage_checked_at"]
         state["usage_refresh_request"] = poll_state["usage_refresh_request"]
     api = api or Management(timeout=policy["fetch"]["timeout_seconds"])
+    ended, end_errors = [], []
+    if not dry_run and policy.get("enabled", True):
+        ended, end_errors = settings.end_temporary(policy, now, api)
     accounts, notes = collect(api, policy, state, now, record=not dry_run,
                               cached_only=cached_only, observations=observations)
     if not cached_only and observations is None:
@@ -484,6 +488,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
     if only_ended and not dry_run:
         errors.extend(clear_only(api, policy, only_ended))
     errors.extend(auth_errors)
+    errors.extend(end_errors)
     for account in accounts:
         if account.auth_failure:
             prefix = "access disabled: " if account.disabled else "access unavailable: "
@@ -538,6 +543,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
         "only": {p: {"account": r["account"], "until": r["until"].isoformat() if r["until"] else None,
                      "used_up": r["used_up"]} for p, r in only.items()},
         "only_ended": only_ended,
+        "temporary_ended": ended,
         "session_hold": {**state.get("session_hold", {}), "changed": hold_change},
         # Changed readings, so a late stop can be traced in the journal afterwards.
         "usage_changes": [f"{a.alias or a.name} 5h {left[0]}% left, week {left[1]}% left ({a.usage.source})"

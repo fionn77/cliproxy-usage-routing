@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from . import localtime
 from . import policy as policy_mod
-from .mgmt import Management
+from .mgmt import Management, ManagementError
 
 
 def until_value(text: str, now: datetime | None = None) -> str:
@@ -53,10 +53,36 @@ def targets(policy: dict, name: str) -> list[str]:
     return [name]
 
 
+def note_restore(policy: dict, alias: str, window: str, before: dict, changes: dict, until: str) -> None:
+    """Remember what a temporary change replaces (until: ISO time), so the
+    controller can put it back; a lasting change ("") forgets those fields.
+    An earlier temporary change keeps its original values: the end restores
+    the state from before the first one."""
+    keys = [k for k in changes if k in policy_mod.RESTORABLE]
+    if not keys:
+        return
+    entries = policy.setdefault("restore", [])
+    entry = next((e for e in entries if e["account"] == alias and e["window"] == window), None)
+    if until:
+        if entry is None:
+            entry = {"account": alias, "window": window, "until": until, "values": {}}
+            entries.append(entry)
+        entry["until"] = until
+        for key in keys:
+            entry["values"].setdefault(key, before[key])
+    elif entry is not None:
+        for key in keys:
+            entry["values"].pop(key, None)
+        if not entry["values"]:
+            entries.remove(entry)
+
+
 def apply_limit(policy: dict, alias: str, window: str | None, changes: dict,
-                api: Management | None = None) -> None:
+                api: Management | None = None, until: str = "") -> None:
     """Change an account's limit settings: enabled, min_remaining_pct, pace,
-    pace_tolerance_pct, pace_until. No window edits both (the shared fields too)."""
+    pace_tolerance_pct, pace_until. No window edits both (the shared fields too).
+    `until` (ISO time) makes the change temporary: the previous values are put
+    back then (end_temporary)."""
     check_account(policy, alias)
     limit = policy["limits"][alias]
     values = {}
@@ -67,6 +93,7 @@ def apply_limit(policy: dict, alias: str, window: str | None, changes: dict,
         values.update({(switch if k == "enabled" else pct): v for k, v in shared.items()})
     for w in ([window] if window else policy_mod.WINDOWS):
         cfg = policy_mod.window_settings(limit, w)
+        note_restore(policy, alias, w, dict(cfg), changes, until)
         cfg.update(changes)
         if window or w in limit:
             limit[w] = cfg
@@ -78,6 +105,54 @@ def apply_limit(policy: dict, alias: str, window: str | None, changes: dict,
     policy_mod.validate(policy)
     (api or Management()).patch_plugin_config(policy_mod.PLUGIN_ID, values)
     policy_mod.save(policy)
+
+
+def window_values_text(values: dict) -> str:
+    """Restorable window fields in words, e.g. 'floor 15%, pace off'."""
+    parts = []
+    if "enabled" in values or "min_remaining_pct" in values:
+        if values.get("enabled") is False:
+            parts.append("no floor")
+        else:
+            parts.append(f"floor {values.get('min_remaining_pct', '?')}%" if "min_remaining_pct" in values
+                         else "floor on")
+    if "pace" in values:
+        parts.append("keep to pace " + ("on" if values["pace"] else "off"))
+    if "pace_tolerance_pct" in values:
+        parts.append(f"pace points {values['pace_tolerance_pct']}")
+    return ", ".join(parts)
+
+
+def end_temporary(policy: dict, now: datetime, api: Management) -> tuple[list[str], list[str]]:
+    """Put back what temporary changes replaced once their time has passed,
+    and clear spend-until times that have passed. Returns (done, errors)."""
+    done, errors = [], []
+    for entry in [e for e in policy.get("restore", [])
+                  if (at := policy_mod.parse_time(e.get("until"))) is None or at <= now]:
+        policy["restore"].remove(entry)
+        alias, window = entry["account"], entry["window"]
+        try:
+            if alias in policy["limits"] and entry["values"]:
+                apply_limit(policy, alias, window, dict(entry["values"]), api)
+            else:
+                policy_mod.save(policy)
+        except (ManagementError, OSError, ValueError) as exc:
+            policy["restore"].append(entry)            # try again next run
+            errors.append(f"put back {alias} {window}: {exc}")
+            continue
+        done.append(f"{alias} {window.replace('_', '-')}: back to {window_values_text(entry['values'])}")
+    for alias in list(policy.get("limits", {})):
+        for window in policy_mod.WINDOWS:
+            at = policy_mod.parse_time(policy_mod.window_settings(policy["limits"][alias], window)["pace_until"])
+            if not at or at > now:
+                continue
+            try:
+                apply_limit(policy, alias, window, {"pace_until": ""}, api)
+            except (ManagementError, OSError, ValueError) as exc:
+                errors.append(f"clear {alias} {window} spend-until: {exc}")
+                continue
+            done.append(f"{alias} {window.replace('_', '-')}: spend freely ended")
+    return done, errors
 
 
 def provider_of(policy: dict, alias: str) -> str:
