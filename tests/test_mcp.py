@@ -48,7 +48,7 @@ class Protocol(unittest.TestCase):
         names = [t["name"] for t in mcp_server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
                  ["result"]["tools"]]
         self.assertEqual(names, ["usage_status", "spend_freely_until", "use_only", "use_all_accounts",
-                                 "keep_to_pace", "stop_below"])
+                                 "end_early", "keep_to_pace", "stop_below"])
         self.assertEqual(mcp_server.handle({"jsonrpc": "2.0", "id": 4, "method": "nope"})["error"]["code"], -32601)
         self.assertEqual(call("nope")["error"]["code"], -32602)
 
@@ -136,7 +136,7 @@ class Tools(unittest.TestCase):
                 mock.patch.object(settings, "until_value", lambda text: "2026-11-24T06:30+00:00" if text else ""):
             text = self.text(call("stop_below", {"account": "claude-work", "window": "five_hour",
                                                  "percent": 50, "until": "07:30"}))
-            self.assertIn("stops below 50% left in the five-hour window until Tue 07:30, then back to floor 15%",
+            self.assertIn("stops below 50% left in the five-hour window; at Tue 07:30 back to floor 15%",
                           text)
             # A second temporary change keeps the original value to go back to.
             self.text(call("stop_below", {"account": "claude-work", "window": "five_hour",
@@ -170,9 +170,75 @@ class Tools(unittest.TestCase):
         api.patch_plugin_config.assert_called_once_with("usage-routing", {"limit_claude_work_weekly_pace_until": ""})
         self.policy["limits"]["claude-work"]["weekly"]["pace_until"] = "2099-01-01T06:30+00:00"
         with mock.patch.object(settings, "Management"), \
-                mock.patch.object(settings, "until_value", lambda text: "2099-01-01T16:00+00:00"):
-            text = self.text(call("spend_freely_until", {"account": "claude-work", "time": "17:00"}))
+                mock.patch.object(settings, "until_value", lambda text: "2099-01-01T05:00+00:00"):
+            text = self.text(call("spend_freely_until", {"account": "claude-work", "time": "06:00"}))
         self.assertIn("This replaces claude-work's spend-until time Thu 07:30.", text)
+
+    def test_spend_freely_cannot_be_extended(self):
+        self.policy["limits"]["claude-work"]["weekly"] = {"pace_until": "2099-01-01T06:30+00:00"}
+        with mock.patch.object(settings, "Management") as mgmt,                 mock.patch.object(settings, "until_value", lambda text: "2099-01-01T16:00+00:00"):
+            reply = call("spend_freely_until", {"account": "claude", "time": "17:00"})
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("claude-work already spends freely until Thu 07:30", reply["result"]["content"][0]["text"])
+        mgmt.return_value.patch_plugin_config.assert_not_called()      # nothing written for any account
+        with mock.patch.object(settings, "Management"):
+            self.text(call("spend_freely_until", {"account": "claude-work", "time": "off"}))
+
+    def test_temporary_limits_cannot_outlast_their_time(self):
+        self.policy["limits"]["claude-work"]["five_hour"] = {"enabled": True, "min_remaining_pct": 15}
+        times = {"17:00": "2099-01-01T16:00+00:00", "12:00": "2099-01-01T11:00+00:00",
+                 "18:00": "2099-01-01T17:00+00:00", "": ""}
+        args = {"account": "claude-work", "window": "five_hour"}
+        with mock.patch.object(settings, "Management"),                 mock.patch.object(settings, "until_value", lambda text, *_: times[text]):
+            self.text(call("stop_below", {**args, "percent": 50, "until": "17:00"}))
+            for extra in ({"percent": 40}, {"percent": 40, "until": "18:00"}, {"percent": None}):
+                reply = call("stop_below", {**args, **extra})
+                self.assertTrue(reply["result"]["isError"], extra)
+                self.assertIn("ends Thu 17:00", reply["result"]["content"][0]["text"])
+            # Pace is another field: a lasting change there is fine.
+            self.text(call("keep_to_pace", {**args, "on": True}))
+            # Nested inside it: allowed, and the ends unwind in order.
+            self.text(call("stop_below", {**args, "percent": 60, "until": "12:00"}))
+        api = mock.Mock()
+        done, errors = settings.end_temporary(self.policy, datetime(2099, 1, 1, 18, tzinfo=timezone.utc), api)
+        self.assertEqual(errors, [])
+        self.assertEqual(done, ["claude-work five-hour: back to floor 50%", "claude-work five-hour: back to floor 15%"])
+        self.assertEqual(self.policy["limits"]["claude-work"]["five_hour"]["min_remaining_pct"], 15)
+        self.assertTrue(self.policy["limits"]["claude-work"]["five_hour"]["pace"])
+
+    def test_timed_use_only_puts_back_what_it_replaced(self):
+        self.policy["only"] = {"claude": {"account": "claude-gmail", "until": ""}}
+        times = {"07:00": "2099-01-01T06:00+00:00", "09:00": "2099-01-01T08:00+00:00",
+                 "06:00": "2099-01-01T05:00+00:00"}
+        with mock.patch.object(settings, "Management"),                 mock.patch.object(settings, "until_value", lambda text, *_: times[text]):
+            text = self.text(call("use_only", {"account": "claude-work", "until": "07:00"}))
+            self.assertIn("At Thu 07:00 it goes back to use only claude-gmail until switched off.", text)
+            for until in ("09:00", "", "used-up"):
+                reply = call("use_only", {"account": "claude-work", "until": until})
+                self.assertTrue(reply["result"]["isError"], until)
+                self.assertIn("runs until Thu 07:00", reply["result"]["content"][0]["text"])
+            self.text(call("use_only", {"account": "claude-work", "until": "06:00"}))   # shorter is fine
+        self.assertEqual(len(self.policy["restore"]), 1)
+        api = mock.Mock()
+        done, _ = settings.end_temporary(self.policy, datetime(2099, 1, 1, 6, 1, tzinfo=timezone.utc), api)
+        self.assertEqual(done, ["claude: back to use only claude-gmail until switched off"])
+        self.assertEqual(self.policy["only"]["claude"], {"account": "claude-gmail", "until": ""})
+
+    def test_end_early_puts_everything_back_now(self):
+        self.policy["only"] = {"claude": {"account": "", "until": ""}}
+        self.policy["limits"]["claude-work"]["five_hour"] = {"enabled": True, "min_remaining_pct": 15}
+        with mock.patch.object(settings, "Management"),                 mock.patch.object(settings, "until_value", lambda text, *_: "2099-01-01T06:00+00:00"):
+            self.text(call("use_only", {"account": "claude-work", "until": "07:00"}))
+            self.text(call("spend_freely_until", {"account": "claude-work", "time": "07:00"}))
+            self.text(call("stop_below", {"account": "claude-work", "window": "five_hour", "percent": 50,
+                                          "until": "07:00"}))
+            text = self.text(call("end_early", {"account": "claude-work"}))
+        self.assertIn("claude-work five-hour: back to floor 15%", text)
+        self.assertIn("claude: use only ended", text)
+        self.assertIn("claude-work weekly: spend freely ended", text)
+        self.assertEqual(self.policy["restore"], [])
+        self.assertEqual(self.policy["only"]["claude"], {"account": "", "until": ""})
+        self.assertEqual(self.policy["limits"]["claude-work"]["weekly"]["pace_until"], "")
 
     def test_bad_input_is_a_tool_error(self):
         reply = call("keep_to_pace", {"account": "claude-work", "points": 500})

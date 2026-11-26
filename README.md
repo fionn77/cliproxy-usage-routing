@@ -620,7 +620,7 @@ cliproxy-usage policy              # effective policy
 plain words: "use claude-john as much as you like until 7", "use only
 codex-gmail until it is used up", "how much has claude-gmail got left?". Its
 tools are fixed: `usage_status` (read-only), `spend_freely_until`, `use_only`,
-`use_all_accounts`, `keep_to_pace` and `stop_below`. They write exactly what
+`use_all_accounts`, `end_early`, `keep_to_pace` and `stop_below`. They write exactly what
 the page and CLI write (`usage_controller/settings.py`), wait for the
 controller's next run and report the result, including how much of the week
 a spend-until leaves to use. "Use claude-john freely until 7, 100% at 7" sets
@@ -630,15 +630,18 @@ allowance at 07:00 in one call. The setting tools also take a provider (`claude`
 account running free when another pauses. They never return credentials, auth file names or
 e-mail addresses.
 
-Time-limited requests end on their own. `stop_below` and `keep_to_pace` take
-an optional `until`: the values they replace are kept in the policy file's
-`restore` list, and the controller puts them back at that time (a second
-temporary change keeps the first one's original values; a lasting change to
-the same field drops them). The controller also clears spend-until times
-once they have passed. The tool descriptions tell agents to use exactly the
-time the user gave, and never to extend or re-apply a setting whose time has
-passed unless asked again; replies say when a change replaces an end time
-still ahead, and `usage_status` lists pending put-backs.
+Time-limited requests end on their own, and agents cannot stretch them.
+`stop_below` and `keep_to_pace` take an optional `until`; a timed `use_only`
+that replaces another Use only setting counts too. What each one replaces is
+kept in the policy file's `restore` list, and the controller puts it back at
+that time (nested changes unwind in order, so the state from before the first
+one returns). Spend-until times are cleared once they pass. The MCP endpoint
+refuses any request that would keep a temporary setting in force longer: a
+later spend-until or Use only end, an open-ended or used-up Use only over a
+timed one, or a lasting or later change to a field under a temporary one.
+Shortening is allowed, and `end_early` puts everything back now. Only the
+page (and the CLI) can extend a temporary setting. `usage_status` lists
+pending put-backs, and replies name an end time they replace.
 
 - Enable it with `CLIPROXY_MCP=1` in the settings file and rerun
   `scripts/install.sh` (`cliproxy-usage-mcp.service`). It listens on

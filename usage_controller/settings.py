@@ -53,36 +53,94 @@ def targets(policy: dict, name: str) -> list[str]:
     return [name]
 
 
+class Refused(ValueError):
+    """A request the MCP endpoint does not carry out: it would keep a
+    temporary setting in force past the time it was asked for."""
+
+
 def note_restore(policy: dict, alias: str, window: str, before: dict, changes: dict, until: str) -> None:
     """Remember what a temporary change replaces (until: ISO time), so the
     controller can put it back; a lasting change ("") forgets those fields.
-    An earlier temporary change keeps its original values: the end restores
-    the state from before the first one."""
+    One entry per end time: a change nested in an earlier one that ends later
+    puts back that one's value, and the later end puts back the original."""
     keys = [k for k in changes if k in policy_mod.RESTORABLE]
     if not keys:
         return
     entries = policy.setdefault("restore", [])
-    entry = next((e for e in entries if e["account"] == alias and e["window"] == window), None)
+    mine = [e for e in entries if e.get("account") == alias and e.get("window") == window]
     if until:
+        entry = next((e for e in mine if e["until"] == until), None)
         if entry is None:
             entry = {"account": alias, "window": window, "until": until, "values": {}}
             entries.append(entry)
-        entry["until"] = until
         for key in keys:
             entry["values"].setdefault(key, before[key])
-    elif entry is not None:
+        return
+    for entry in mine:
         for key in keys:
             entry["values"].pop(key, None)
         if not entry["values"]:
             entries.remove(entry)
 
 
+def _local(at: datetime) -> str:
+    return f"{at.astimezone(localtime.LOCAL):%a %H:%M}"
+
+
+def _later(until: str, end: datetime) -> bool:
+    """A requested end ("" for none) is past `end`."""
+    at = policy_mod.parse_time(until)
+    return at is None or at > end
+
+
+ASK_USER = ("Agents cannot keep a temporary setting in force longer than asked; to extend it, the user changes "
+            "it on the Usage routing page, or it is ended first with end_early when the user asks for that.")
+
+
+def check_limit_change(policy: dict, alias: str, window: str, changes: dict, until: str,
+                       now: datetime) -> None:
+    """Refuse a change that would outlast a temporary one still in force:
+    a later spend-until, a lasting change, or a temporary one ending later."""
+    cfg = policy_mod.window_settings(policy["limits"][alias], window)
+    if "pace_until" in changes and changes["pace_until"]:
+        at = policy_mod.parse_time(cfg["pace_until"])
+        if at and at > now and _later(changes["pace_until"], at):
+            raise Refused(f"{alias} already spends freely until {_local(at)} ({window.replace('_', '-')}). "
+                          + ASK_USER)
+    keys = {k for k in changes if k in policy_mod.RESTORABLE}
+    ends = [policy_mod.parse_time(e["until"]) for e in policy.get("restore", [])
+            if e.get("account") == alias and e.get("window") == window and keys & set(e["values"])]
+    ends = [at for at in ends if at and at > now]
+    if keys and ends and _later(until, min(ends)):
+        raise Refused(f"{alias} has a temporary {window.replace('_', '-')} setting that ends {_local(min(ends))}; "
+                      f"this change would {'outlast' if until else 'make it lasting beyond'} that. " + ASK_USER)
+
+
+def check_only_change(policy: dict, provider: str, until: str, now: datetime) -> None:
+    """Refuse a Use only request that would run past an active timed one."""
+    rule = policy_mod.only_rule(policy, provider, now)
+    if rule and rule["until"] and _later("" if until == policy_mod.ONLY_USED_UP else until, rule["until"]):
+        raise Refused(f"{provider}: use only {rule['account']} runs until {_local(rule['until'])}. " + ASK_USER)
+
+
+def note_only_restore(policy: dict, provider: str, alias: str, until: str, now: datetime) -> None:
+    """A timed Use only replacing another setting still in force puts that
+    setting back when it ends (the same account at an earlier time only shortens)."""
+    rule = policy_mod.only_rule(policy, provider, now)
+    if not rule or not policy_mod.parse_time(until) or (rule["account"] == alias and rule["until"]):
+        return
+    previous = dict((policy.get("only") or {}).get(provider) or {})
+    policy.setdefault("restore", []).append({"provider": provider, "until": until,
+                                             "only": {"account": previous.get("account", ""),
+                                                      "until": previous.get("until", "")}})
+
+
 def apply_limit(policy: dict, alias: str, window: str | None, changes: dict,
-                api: Management | None = None, until: str = "") -> None:
+                api: Management | None = None, until: str = "", note: bool = True) -> None:
     """Change an account's limit settings: enabled, min_remaining_pct, pace,
     pace_tolerance_pct, pace_until. No window edits both (the shared fields too).
     `until` (ISO time) makes the change temporary: the previous values are put
-    back then (end_temporary)."""
+    back then (end_temporary), which puts them back with note=False."""
     check_account(policy, alias)
     limit = policy["limits"][alias]
     values = {}
@@ -93,7 +151,8 @@ def apply_limit(policy: dict, alias: str, window: str | None, changes: dict,
         values.update({(switch if k == "enabled" else pct): v for k, v in shared.items()})
     for w in ([window] if window else policy_mod.WINDOWS):
         cfg = policy_mod.window_settings(limit, w)
-        note_restore(policy, alias, w, dict(cfg), changes, until)
+        if note:
+            note_restore(policy, alias, w, dict(cfg), changes, until)
         cfg.update(changes)
         if window or w in limit:
             limit[w] = cfg
@@ -123,31 +182,72 @@ def window_values_text(values: dict) -> str:
     return ", ".join(parts)
 
 
-def end_temporary(policy: dict, now: datetime, api: Management) -> tuple[list[str], list[str]]:
+def only_values_text(only: dict) -> str:
+    if not only.get("account"):
+        return "every account"
+    end = {"": "until switched off", policy_mod.ONLY_USED_UP: "until it is used up"}.get(only.get("until", ""))
+    return f"use only {only['account']} " + (end or f"until {_local(policy_mod.parse_time(only['until']))}")
+
+
+def end_temporary(policy: dict, now: datetime, api: Management,
+                  early: set | None = None) -> tuple[list[str], list[str]]:
     """Put back what temporary changes replaced once their time has passed,
-    and clear spend-until times that have passed. Returns (done, errors)."""
+    and clear spend-until times that have passed. `early` (aliases) ends
+    those accounts' temporary settings now, and their provider's timed Use
+    only. Returns (done, errors)."""
     done, errors = [], []
-    for entry in [e for e in policy.get("restore", [])
-                  if (at := policy_mod.parse_time(e.get("until"))) is None or at <= now]:
+    early = early or set()
+    early_providers = {provider_of(policy, a) for a in early}
+
+    def due(entry) -> bool:
+        if entry.get("account") in early or entry.get("provider") in early_providers:
+            return True
+        at = policy_mod.parse_time(entry.get("until"))
+        return at is None or at <= now
+
+    # Earliest end first: a nested change puts back the outer one's value,
+    # then the outer one the original.
+    for entry in sorted([e for e in policy.get("restore", []) if due(e)], key=lambda e: e["until"]):
         policy["restore"].remove(entry)
-        alias, window = entry["account"], entry["window"]
         try:
-            if alias in policy["limits"] and entry["values"]:
-                apply_limit(policy, alias, window, dict(entry["values"]), api)
+            if "provider" in entry:
+                previous, provider = entry["only"], entry["provider"]
+                early_providers.discard(provider)       # what it put back stays
+                still = previous.get("account") and (previous.get("until") in ("", policy_mod.ONLY_USED_UP)
+                                                     or _later(previous["until"], now))
+                if still and previous["account"] in policy["limits"]:
+                    set_only(policy, previous["account"], previous["until"], api)
+                    label = f"{provider}: back to {only_values_text(previous)}"
+                else:
+                    clear_only(policy, provider, api)
+                    label = f"{provider}: use only ended"
+            elif entry["account"] in policy["limits"] and entry["values"]:
+                apply_limit(policy, entry["account"], entry["window"], dict(entry["values"]), api, note=False)
+                label = (f"{entry['account']} {entry['window'].replace('_', '-')}: back to "
+                         f"{window_values_text(entry['values'])}")
             else:
                 policy_mod.save(policy)
+                continue
         except (ManagementError, OSError, ValueError) as exc:
             policy["restore"].append(entry)            # try again next run
-            errors.append(f"put back {alias} {window}: {exc}")
+            errors.append(f"put back {entry.get('account') or entry.get('provider')}: {exc}")
             continue
-        done.append(f"{alias} {window.replace('_', '-')}: back to {window_values_text(entry['values'])}")
+        done.append(label)
+    for provider in sorted(early_providers):
+        rule = policy_mod.only_rule(policy, provider, now)
+        if rule and rule["until"]:
+            try:
+                clear_only(policy, provider, api)
+                done.append(f"{provider}: use only ended")
+            except (ManagementError, OSError, ValueError) as exc:
+                errors.append(f"end use only {provider}: {exc}")
     for alias in list(policy.get("limits", {})):
         for window in policy_mod.WINDOWS:
             at = policy_mod.parse_time(policy_mod.window_settings(policy["limits"][alias], window)["pace_until"])
-            if not at or at > now:
+            if not at or (at > now and alias not in early):
                 continue
             try:
-                apply_limit(policy, alias, window, {"pace_until": ""}, api)
+                apply_limit(policy, alias, window, {"pace_until": ""}, api, note=False)
             except (ManagementError, OSError, ValueError) as exc:
                 errors.append(f"clear {alias} {window} spend-until: {exc}")
                 continue

@@ -97,10 +97,14 @@ def status_text(status: dict | None = None) -> str:
         restore = policy_mod.load().get("restore", [])
     except (OSError, ValueError):
         restore = []
-    for item in restore:
+    for item in sorted(restore, key=lambda e: e["until"]):
         at = policy_mod.parse_time(item["until"]).astimezone(localtime.LOCAL)
-        lines.append(f"Temporary: {item['account']} {item['window'].replace('_', '-')} goes back to "
-                     f"{settings.window_values_text(item['values'])} at {at:%a %H:%M}.")
+        if "provider" in item:
+            lines.append(f"Temporary: {item['provider']} goes back to {settings.only_values_text(item['only'])} "
+                         f"at {at:%a %H:%M}.")
+        else:
+            lines.append(f"Temporary: {item['account']} {item['window'].replace('_', '-')} goes back to "
+                         f"{settings.window_values_text(item['values'])} at {at:%a %H:%M}.")
     return "\n".join(lines)
 
 
@@ -193,6 +197,10 @@ def tool_spend_freely_until(args: dict) -> str:
         until = settings.until_value(str(args.get("time", "")))
         before = _status_at()
         replaced = ""
+        now = datetime.now(timezone.utc)
+        for alias in aliases:
+            for window in windows:
+                settings.check_limit_change(policy, alias, window, {"pace_until": until}, "", now)
         for alias in aliases:
             for window in windows:
                 old = policy_mod.window_settings(policy["limits"][alias], window)["pace_until"]
@@ -228,6 +236,7 @@ def tool_keep_to_pace(args: dict) -> str:
         policy = _load_policy()
         aliases = settings.targets(policy, args["account"])
         until = _temporary(args)
+        _check(policy, aliases, window, changes, until)
         before = _status_at()
         for alias in aliases:
             settings.apply_limit(policy, alias, window, changes, until=until)
@@ -240,11 +249,20 @@ def tool_keep_to_pace(args: dict) -> str:
     return "\n".join(lines)
 
 
+def _check(policy: dict, aliases: list, window: str, changes: dict, until: str) -> None:
+    """Refuse the whole request when any account would keep a temporary setting too long."""
+    now = datetime.now(timezone.utc)
+    for alias in aliases:
+        settings.check_limit_change(policy, alias, window, changes, until, now)
+
+
 def _until_text(policy: dict, alias: str, window: str) -> str:
-    item = next((e for e in policy.get("restore", []) if e["account"] == alias and e["window"] == window), None)
-    if not item:
+    items = sorted((e for e in policy.get("restore", []) if e.get("account") == alias and e.get("window") == window),
+                   key=lambda e: e["until"])
+    if not items:
         return ""
-    return f" until {_local_text(item['until'])}, then back to {settings.window_values_text(item['values'])}"
+    return "".join(f"; at {_local_text(e['until'])} back to {settings.window_values_text(e['values'])}"
+                   for e in items)
 
 
 def tool_stop_below(args: dict) -> str:
@@ -260,6 +278,7 @@ def tool_stop_below(args: dict) -> str:
         policy = _load_policy()
         aliases = settings.targets(policy, args["account"])
         until = _temporary(args)
+        _check(policy, aliases, window, changes, until)
         before = _status_at()
         for alias in aliases:
             settings.apply_limit(policy, alias, window, changes, until=until)
@@ -274,11 +293,19 @@ def tool_use_only(args: dict) -> str:
         policy = _load_policy()
         until = settings.only_until(str(args.get("until") or ""))
         before = _status_at()
-        old = (policy.get("only") or {}).get(settings.provider_of(policy, alias), {}).get("until") or ""
+        settings.check_account(policy, alias)
+        provider = settings.provider_of(policy, alias)
+        now = datetime.now(timezone.utc)
+        settings.check_only_change(policy, provider, until, now)
+        old = (policy.get("only") or {}).get(provider, {}).get("until") or ""
         replaced = _replaced(old, until, "the Use only end time")
-        provider = settings.set_only(policy, alias, until)
+        settings.note_only_restore(policy, provider, alias, until, now)
+        settings.set_only(policy, alias, until)
     applied = _wait_applied(before)
     text = settings.only_text(policy, provider) + "; the other accounts of that provider are paused."
+    back = [e for e in policy.get("restore", []) if e.get("provider") == provider and e["until"] == until]
+    if back:
+        text += f" At {_local_text(until)} it goes back to {settings.only_values_text(back[0]['only'])}."
     acct = _account_row(alias)
     if acct and (acct.get("stopped") or not acct.get("enabled")):
         text += f" Note: {alias} itself is paused right now ({'; '.join(acct.get('reasons') or ['off'])})."
@@ -293,11 +320,26 @@ def tool_use_all_accounts(args: dict) -> str:
                                             if (policy.get("only") or {}).get(p, {}).get("account")]
         before = _status_at()
         for item in targets:
+            provider = item if item in policy["providers"] else settings.provider_of(policy, item)
+            policy["restore"] = [e for e in policy.get("restore", []) if e.get("provider") != provider]
             settings.clear_only(policy, item)
     if not targets:
         return "Use only was already off: every account is in use."
     _wait_applied(before)
     return f"Use only switched off for {', '.join(targets)}: every account is in use again."
+
+
+def tool_end_early(args: dict) -> str:
+    with WRITE_LOCK:
+        policy = _load_policy()
+        aliases = settings.targets(policy, args["account"])
+        before = _status_at()
+        done, errors = settings.end_temporary(policy, datetime.now(timezone.utc), early=set(aliases), api=settings.Management())
+    _wait_applied(before)
+    if errors:
+        raise ValueError("; ".join(errors))
+    return ("Ended now: " + "; ".join(done) + ".") if done else \
+        f"{', '.join(aliases)}: no temporary setting was in force."
 
 
 ACCOUNT = {"type": "string", "description": "Account alias as shown by usage_status, e.g. claude-john."}
@@ -306,9 +348,10 @@ ACCOUNTS = {"type": "string", "description": "Account alias as shown by usage_st
 WINDOW = {"type": "string", "enum": ["weekly", "five_hour"], "default": "weekly",
           "description": "Usage window; weekly unless the user means the 5-hour window."}
 # Agents once moved a "until 7" to 17:00 and later set an ended request again.
-EXACT_TIME = (" Use exactly the time the user gave. Never choose another time, extend one, or set a setting "
-              "again after its time has passed, unless the user asks for that in their latest message; if it is "
-              "unclear, ask instead of guessing.")
+EXACT_TIME = (" Use exactly the time the user gave; if it is unclear, ask instead of guessing. A temporary setting "
+              "can be shortened or ended early (end_early) but never extended here: a request that would keep one "
+              "in force past its time is refused, and only the user can extend it on the Usage routing page. "
+              "Never set something again after its time has passed unless the user asks in their latest message.")
 TEMPORARY = {"type": "string",
              "description": "HH:MM or ISO time: make this change temporary; at that time the previous value is "
                             "put back automatically. Give it whenever the change serves a request that has an end "
@@ -358,6 +401,13 @@ def tools() -> list[dict]:
                         "or, without one, for all.",
          "inputSchema": {"type": "object", "additionalProperties": False,
                          "properties": {"provider": {"type": "string", "description": "claude or codex; optional."}}}},
+        {"name": "end_early", "handler": tool_end_early,
+         "description": "End an account's temporary settings now, as if their time had come: spend freely ends, "
+                        "temporary floors and pace go back to what they were before, and a timed Use only of its "
+                        "provider ends (or goes back to the Use only it replaced). A provider (claude, codex) ends "
+                        "them for every account of it. Use only when the user asks to stop or undo them early.",
+         "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
+                         "properties": {"account": ACCOUNTS}}},
         {"name": "keep_to_pace", "handler": tool_keep_to_pace,
          "description": "Switch Keep to pace on or off for an account's window: while on, the account is paused "
                         "whenever it has used more than `points` (default 5) more of the window than the time gone "
@@ -402,10 +452,12 @@ def handle(message: dict) -> dict | None:
                              "capabilities": {"tools": {"listChanged": False}}, "serverInfo": SERVER,
                              "instructions": "Account usage routing for the CLIProxyAPI subscription pool. Use "
                                              "usage_status to see accounts, then the setting tools to do what the "
-                                             f"user asks. Times are {_zone()}. Use exactly the time the user gives "
-                                             "and never extend or re-apply a setting whose time has passed unless "
-                                             "they ask again. A limit changed for a request with an end time gets "
-                                             "that `until`, so it is put back afterwards."})
+                                             f"user asks. Times are {_zone()}. Use exactly the time the user gives. "
+                                             "Requests with an end time are put back to the previous state "
+                                             "automatically at that time; give every limit changed for such a "
+                                             "request the same `until`. Requests that would keep a temporary "
+                                             "setting in force longer are refused: only the user can extend one, "
+                                             "on the Usage routing page."})
     if method == "ping":
         return _result(id_, {})
     if method == "tools/list":

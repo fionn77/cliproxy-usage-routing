@@ -94,9 +94,10 @@ DEFAULTS = {
     # request could land in a 5-hour window still open at that time.
     "limits": {},
     # Temporary limit changes: {"account", "window", "until": ISO time,
-    # "values": {field: value it replaced}}. When `until` passes, the
-    # controller puts those values back and drops the entry; a lasting change
-    # to the same field drops it from here (settings.py).
+    # "values": {field: value it replaced}}, or for a timed Use only that
+    # replaced another: {"provider", "until", "only": {"account", "until"}}.
+    # When `until` passes, the controller puts those values back and drops
+    # the entry; a lasting change to the same field drops it (settings.py).
     "restore": [],
     # Reset overrides: {"account", "window": five_hour|weekly, "resets_at", "note"}.
     "overrides": [],
@@ -518,9 +519,15 @@ def validate(policy: dict) -> None:
     if not isinstance(restore, list):
         raise ValueError("restore must be a list")
     for item in restore:
-        if not isinstance(item, dict) or item.get("window") not in WINDOWS or not isinstance(item.get("account"), str) \
-                or parse_time(item.get("until")) is None or not isinstance(item.get("values"), dict) \
-                or any(k not in RESTORABLE for k in item["values"]):
+        if not isinstance(item, dict) or parse_time(item.get("until")) is None:
+            raise ValueError("restore entries need until: an ISO time with a zone")
+        if "provider" in item:
+            only = item.get("only")
+            if item["provider"] not in policy["providers"] or not isinstance(only, dict) \
+                    or not isinstance(only.get("account"), str) or not isinstance(only.get("until"), str):
+                raise ValueError("restore entries for Use only are {provider, until, only: {account, until}}")
+        elif item.get("window") not in WINDOWS or not isinstance(item.get("account"), str) \
+                or not isinstance(item.get("values"), dict) or any(k not in RESTORABLE for k in item["values"]):
             raise ValueError("restore entries are {account, window, until: ISO time, values: {field: value}}")
     for item in policy.get("overrides", []):
         if item.get("window") not in ("five_hour", "weekly"):
