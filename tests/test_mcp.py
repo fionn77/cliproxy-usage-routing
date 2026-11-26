@@ -146,7 +146,8 @@ class Tools(unittest.TestCase):
                                           "percent": 60, "until": "07:30"}))
         self.assertEqual(self.policy["restore"], [{"account": "claude-work", "window": "five_hour",
                                                    "until": "2026-11-24T06:30+00:00",
-                                                   "values": {"enabled": True, "min_remaining_pct": 15}}])
+                                                   "values": {"enabled": True, "min_remaining_pct": 15},
+                                                   "set": {"enabled": True, "min_remaining_pct": 60}}])
         api = mock.Mock()
         before = datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc)
         self.assertEqual(settings.end_temporary(self.policy, before, api), ([], []))
@@ -223,7 +224,8 @@ class Tools(unittest.TestCase):
             self.text(call("use_only", {"account": "claude-work", "until": "06:00"}))   # shorter is fine
         self.assertEqual(len(self.policy["restore"]), 1)
         api = mock.Mock()
-        done, _ = settings.end_temporary(self.policy, datetime(2099, 1, 1, 6, 1, tzinfo=timezone.utc), api)
+        self.assertEqual(self.policy["restore"][0]["until"], "2099-01-01T05:00+00:00")  # shortened with it
+        done, _ = settings.end_temporary(self.policy, datetime(2099, 1, 1, 5, 1, tzinfo=timezone.utc), api)
         self.assertEqual(done, ["claude: back to use only claude-gmail until switched off"])
         self.assertEqual(self.policy["only"]["claude"], {"account": "claude-gmail", "until": ""})
 
@@ -300,6 +302,28 @@ class Tools(unittest.TestCase):
         self.assertEqual(event["kind"], "agent_change")
         self.assertIn("stops below 10% left", event["message"])
         self.assertIn("You said: “floor 10% for claude-work”.", event["message"])
+
+    def test_changes_made_by_hand_meanwhile_are_kept(self):
+        self.policy["only"] = {"claude": {"account": "claude-gmail", "until": ""}}
+        self.policy["limits"]["claude-work"]["five_hour"] = {"enabled": True, "min_remaining_pct": 15}
+        args = {"account": "claude-work", "window": "five_hour", "until": "07:00"}
+        with mock.patch.object(settings, "Management"),                 mock.patch.object(settings, "until_value", lambda text, *_: "2099-01-01T06:00+00:00"):
+            self.text(call("stop_below", {**args, "percent": 50}))
+            self.text(call("keep_to_pace", {**args, "on": True}))
+            self.text(call("use_only", {"account": "claude-work", "until": "07:00"}))
+        # On the page meanwhile: floor to 30%, Use only switched off; pace left alone.
+        self.policy["limits"]["claude-work"]["five_hour"]["min_remaining_pct"] = 30
+        self.policy["only"]["claude"] = {"account": "", "until": ""}
+        api = mock.Mock()
+        done, errors = settings.end_temporary(self.policy, datetime(2099, 1, 1, 6, 1, tzinfo=timezone.utc), api)
+        self.assertEqual(errors, [])
+        self.assertIn("claude: kept the Use only setting changed since", done)
+        self.assertIn("claude-work five-hour: back to floor on, keep to pace off; "
+                      "claude-work five-hour: kept floor 30% (changed since)", done)
+        five = self.policy["limits"]["claude-work"]["five_hour"]
+        self.assertEqual((five["min_remaining_pct"], five["pace"]), (30, False))
+        self.assertEqual(self.policy["only"]["claude"], {"account": "", "until": ""})
+        self.assertEqual(self.policy["restore"], [])
 
     def test_bad_input_is_a_tool_error(self):
         reply = call("keep_to_pace", {"account": "claude-work", "points": 500})

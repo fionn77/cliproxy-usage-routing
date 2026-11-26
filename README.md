@@ -639,7 +639,9 @@ one returns). Spend-until times are cleared once they pass. The MCP endpoint
 refuses any request that would keep a temporary setting in force longer: a
 later spend-until or Use only end, an open-ended or used-up Use only over a
 timed one, or a lasting or later change to a field under a temporary one.
-Shortening is allowed, and `end_early` puts everything back now.
+Shortening is allowed, and `end_early` puts everything back now. A setting
+changed by hand while a temporary change runs (on the page, for example)
+is kept at the end; only fields still at the temporary value go back.
 
 Every setting change through MCP also carries `user_words`, the user's
 latest message quoted. Words that ask for no usage change (no mention of

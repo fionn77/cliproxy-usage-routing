@@ -62,7 +62,9 @@ def note_restore(policy: dict, alias: str, window: str, before: dict, changes: d
     """Remember what a temporary change replaces (until: ISO time), so the
     controller can put it back; a lasting change ("") forgets those fields.
     One entry per end time: a change nested in an earlier one that ends later
-    puts back that one's value, and the later end puts back the original."""
+    puts back that one's value, and the later end puts back the original.
+    `set` keeps the temporary value, so a field changed by hand since (on the
+    page) is left as it is at the end."""
     keys = [k for k in changes if k in policy_mod.RESTORABLE]
     if not keys:
         return
@@ -75,6 +77,7 @@ def note_restore(policy: dict, alias: str, window: str, before: dict, changes: d
             entries.append(entry)
         for key in keys:
             entry["values"].setdefault(key, before[key])
+            entry.setdefault("set", {})[key] = changes[key]
         return
     for entry in mine:
         for key in keys:
@@ -152,15 +155,28 @@ def check_only_change(policy: dict, provider: str, until: str, now: datetime, ex
 def note_only_restore(policy: dict, provider: str, alias: str, until: str, now: datetime) -> None:
     """A timed Use only replacing another setting still in force puts that
     setting back when it ends (the same account at an earlier time only shortens)."""
+    mine = {"account": alias, "until": until}
+    current = (policy.get("only") or {}).get(provider) or {}
+    if policy_mod.parse_time(until) and current.get("account") == alias and current.get("until") != until:
+        for entry in policy.get("restore", []):  # the same account, sooner: its put-back comes sooner too
+            if entry.get("provider") == provider and entry["until"] == current.get("until"):
+                entry["until"] = until
+    existing = [e for e in policy.get("restore", []) if e.get("provider") == provider and e["until"] == until]
+    for entry in existing:                       # extended: it still brings back the original
+        entry["set"] = dict(mine)
     rule = policy_mod.only_rule(policy, provider, now)
-    if not rule or not policy_mod.parse_time(until) or (rule["account"] == alias and rule["until"]):
+    if existing or not rule or not policy_mod.parse_time(until) or (rule["account"] == alias and rule["until"]):
         return
-    if any(e.get("provider") == provider and e["until"] == until for e in policy.get("restore", [])):
-        return                                    # an extended one already brings back the original
     previous = dict((policy.get("only") or {}).get(provider) or {})
     policy.setdefault("restore", []).append({"provider": provider, "until": until,
                                              "only": {"account": previous.get("account", ""),
-                                                      "until": previous.get("until", "")}})
+                                                      "until": previous.get("until", "")},
+                                             "set": mine})
+
+
+def _changed_by_hand(entry: dict, current: dict) -> list[str]:
+    """Fields of a restore entry whose value is no longer the temporary one it set."""
+    return [k for k in entry.get("values", {}) if k in entry.get("set", {}) and current.get(k) != entry["set"][k]]
 
 
 def apply_limit(policy: dict, alias: str, window: str | None, changes: dict,
@@ -243,16 +259,28 @@ def end_temporary(policy: dict, now: datetime, api: Management,
                 early_providers.discard(provider)       # what it put back stays
                 still = previous.get("account") and (previous.get("until") in ("", policy_mod.ONLY_USED_UP)
                                                      or _later(previous["until"], now))
-                if still and previous["account"] in policy["limits"]:
+                current = (policy.get("only") or {}).get(provider) or {}
+                if "set" in entry and {"account": current.get("account", ""), "until": current.get("until", "")}                         != entry["set"]:
+                    policy_mod.save(policy)             # changed by hand since: that stays
+                    label = f"{provider}: kept the Use only setting changed since"
+                elif still and previous["account"] in policy["limits"]:
                     set_only(policy, previous["account"], previous["until"], api)
                     label = f"{provider}: back to {only_values_text(previous)}"
                 else:
                     clear_only(policy, provider, api)
                     label = f"{provider}: use only ended"
             elif entry["account"] in policy["limits"] and entry["values"]:
-                apply_limit(policy, entry["account"], entry["window"], dict(entry["values"]), api, note=False)
-                label = (f"{entry['account']} {entry['window'].replace('_', '-')}: back to "
-                         f"{window_values_text(entry['values'])}")
+                current = policy_mod.window_settings(policy["limits"][entry["account"]], entry["window"])
+                by_hand = _changed_by_hand(entry, current)
+                back = {k: v for k, v in entry["values"].items() if k not in by_hand}
+                name = f"{entry['account']} {entry['window'].replace('_', '-')}"
+                if back:
+                    apply_limit(policy, entry["account"], entry["window"], back, api, note=False)
+                else:
+                    policy_mod.save(policy)
+                label = "; ".join(([f"{name}: back to {window_values_text(back)}"] if back else [])
+                                  + ([f"{name}: kept {window_values_text({k: current[k] for k in by_hand})} "
+                                      "(changed since)"] if by_hand else []))
             else:
                 policy_mod.save(policy)
                 continue
