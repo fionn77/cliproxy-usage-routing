@@ -107,6 +107,8 @@ confirmed on a fresh install.
 | `HASS_URL` | `http://127.0.0.1:8123` | HA setup script |
 | `CLIPROXY_MCP` | `0` | `install.sh` enables `cliproxy-usage-mcp.service` when `1` |
 | `CLIPROXY_MCP_HOST` / `_PORT` | `127.0.0.1` / `8318` | MCP endpoint (publish it yourself, e.g. Tailscale Serve) |
+| `CLIPROXY_T3_QUOTA_PORT` | `8319` | Loopback-only HTTP quota listener, configured in `~/.config/cliproxy-usage/t3-quota.env` |
+| `CLIPROXY_T3_CLAUDE_INSTANCE` / `CLIPROXY_T3_CODEX_INSTANCE` | none | Exact T3 provider instance IDs in the quota environment file. Set at least one to enable the corresponding pool. |
 
 Setup hooks (schedule registries, monitoring) go in an untracked
 `local/install-hook.sh`.
@@ -129,6 +131,10 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   by `install.sh`.
 
 ## Change log (portability-relevant)
+
+- 2026-11-27: Optional `cliproxy-t3-quota.service` serves cached Claude/Codex
+  windows from the existing status file over loopback. It uses its own quota
+  environment file and needs no keys.
 
 - 2026-11-23: Optional MCP endpoint (`cliproxy-usage mcp`,
   `cliproxy-usage-mcp.service`, settings `CLIPROXY_MCP`, `CLIPROXY_MCP_HOST`,

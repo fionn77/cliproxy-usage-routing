@@ -522,6 +522,28 @@ install anything. If an upstream update rejects the plugin (ABI or schema
 change), the page and form disappear but the stored values stay, and the
 controller keeps reading them.
 
+## Read-only quotas in T3 Code
+
+T3 Code can display the controller's cached subscription windows with an HTTP
+quota source. The optional `cliproxy-t3-quota.service` reads the existing status
+snapshot and serves `GET /t3-quota` on loopback. It returns percentages and
+reset timestamps with generic account labels. It needs no credentials and does
+not call CLIProxyAPI or Anthropic.
+
+1. Create `~/.config/cliproxy-usage/t3-quota.env` with the exact T3 provider IDs
+   as `CLIPROXY_T3_CLAUDE_INSTANCE` and/or `CLIPROXY_T3_CODEX_INSTANCE`.
+   Set `CLIPROXY_T3_QUOTA_PORT` if the default `8319` is in use.
+2. Run `scripts/install.sh`. If T3 is in a guest, forward only this listener to
+   the guest's loopback. In that T3 environment, use **Settings → Providers →
+   Usage providers → Add HTTP source**. Set the URL to
+   `http://127.0.0.1:8319/t3-quota` and leave the bearer token blank.
+3. Check **Usage → Limits** and the thread details for a bound provider.
+   Windows are marked cached after ten minutes, and readings older than three
+   hours are dropped. T3 does not use HTTP quota windows to schedule retries.
+
+Disable the feed with `systemctl --user disable --now cliproxy-t3-quota.service`,
+then remove its environment file, T3 usage source and any guest listener.
+
 ## How a decision is made
 
 On each cycle, deterministic scoring per provider, with no model calls:
