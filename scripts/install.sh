@@ -42,12 +42,6 @@ for unit in "$ROOT"/systemd/*; do
     mv "$UNITS/$(basename "$unit").tmp" "$UNITS/$(basename "$unit")"
 done
 systemctl --user daemon-reload
-if [ -f "$HOME/.config/cliproxy-usage/t3-quota.env" ]; then
-    systemctl --user enable cliproxy-t3-quota.service
-    systemctl --user restart cliproxy-t3-quota.service
-else
-    systemctl --user disable --now cliproxy-t3-quota.service 2>/dev/null || true
-fi
 systemctl --user enable --now cliproxy-usage.timer
 systemctl --user restart cliproxy-usage.timer
 systemctl --user enable cliproxy-usage.path
