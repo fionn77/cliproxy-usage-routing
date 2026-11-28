@@ -151,6 +151,12 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   service (`cliproxy-usage-live.service`) keeps controller code in memory:
   restart it after updating the checkout.
 
+- 2026-11-28: On/off switch on every account card (plugin 1.25.0) and
+  `disable-account`. Plugin config gains the one-shot
+  `disable_account_request`; outcomes share `enable_results`. No new setting,
+  dependency or timer. The live service needs a restart to pick up the
+  controller change.
+
 - 2026-11-19: Enable for turned-off accounts (page button, `enable-account`),
   with an immediate access check. The signed-out card links to the Management
   Center's `/management.html#/oauth` page (same origin as the plugin page); a

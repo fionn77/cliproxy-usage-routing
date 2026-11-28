@@ -137,6 +137,18 @@ The page sends it as the one-shot `enable_account_request` ("alias>nonce");
 the outcome is kept 30 minutes in `enable_results`. Direct T3
 logins are independent of the pool and are outside this controller's scope.
 
+### On/off switch per account
+
+Each account card has an On/Off switch at the top right (`cliproxy-usage
+disable-account ALIAS` / `enable-account ALIAS` from the CLI). Off turns the
+credential off in the proxy and drops any limit or Use-only hold on it, so it
+counts as disabled by hand: limits, Use only and quota resets never turn it
+back on. On is the same as Enable above, including the access check. An
+account paused at a limit shows On (it is still in rotation and resumes on its
+own). Turning off the last account that is on for a provider asks first. The
+page sends `disable_account_request` ("alias>nonce"), handled like
+`enable_account_request`; both outcomes share `enable_results`.
+
 ## Account limits: independent floors per window
 
 Each account has separate 5-hour and weekly switches and percentages. When an

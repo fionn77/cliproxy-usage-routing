@@ -59,7 +59,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.24.0"
+	version              = "1.25.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 

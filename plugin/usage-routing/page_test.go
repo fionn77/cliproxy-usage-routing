@@ -350,8 +350,21 @@ func TestTurnedOffAccountOffersSignInAndEnable(t *testing.T) {
 			t.Fatalf("page lacks %q", want)
 		}
 	}
-	if strings.Count(out, `class="abtn enable-btn`) != 3 || strings.Count(out, "Sign in again</a>") != 1 {
-		t.Fatal("Enable belongs on turned-off accounts only; Sign in only on signed-out ones")
+	if strings.Count(out, `class="abtn enable-btn`) != 2 || strings.Count(out, "Sign in again</a>") != 1 {
+		t.Fatal("Enable belongs on accounts that lost access only; Sign in only on signed-out ones")
+	}
+	// Every card has the on/off switch; on means in rotation, including paused at a limit.
+	for _, want := range []string{
+		`<input type="checkbox" class="acct-on" role="switch" data-account="claude-hand" aria-label="claude-hand in rotation" disabled>`,
+		`<input type="checkbox" class="acct-on" role="switch" data-account="claude-held" checked aria-label="claude-held in rotation" disabled>`,
+		`<input type="checkbox" class="acct-on" role="switch" data-account="claude-on" checked aria-label="claude-on in rotation" disabled>`,
+		`Not used until you switch it on (top right).`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("page lacks %q", want)
+		}
+	}
+	if strings.Count(out, `class="acct-on"`) != 5 {
+		t.Fatal("every account card needs its on/off switch")
 	}
 	if strings.Contains(out, `<span class="why">access disabled`) {
 		t.Fatal("the access panel replaces the raw note")

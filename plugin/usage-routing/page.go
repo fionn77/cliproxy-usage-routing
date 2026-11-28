@@ -375,8 +375,9 @@ var config=JSON.parse(content.dataset.config||'{}');
 if(expected&&JSON.parse(content.dataset.pendingLimits||'[]').some(function(k){return Object.prototype.hasOwnProperty.call(expected,k);})){return false;}
 if(expected&&expected.rename_account&&!content.querySelector('section[data-key="'+CSS.escape(expected.rename_account.split('>')[1])+'"]')){return false;}
 if(expected&&expected.banked_reset_request&&!content.querySelector('[data-banked-nonce="'+CSS.escape(expected.banked_reset_request.split('>')[1])+'"]')){return false;}
-if(expected&&expected.enable_account_request&&!content.querySelector('[data-enable-nonce="'+CSS.escape(expected.enable_account_request.split('>')[1])+'"]')){return false;}
-if(expected&&(!Object.keys(expected).every(function(k){return k==='rename_account'||k==='banked_reset_request'||k==='enable_account_request'||config[k]===expected[k];})||Number(content.dataset.applyErrors)>0||
+var sw=expected&&(expected.enable_account_request||expected.disable_account_request);
+if(sw&&!content.querySelector('[data-enable-nonce="'+CSS.escape(sw.split('>')[1])+'"]')){return false;}
+if(expected&&(!Object.keys(expected).every(function(k){return k==='rename_account'||k==='banked_reset_request'||k==='enable_account_request'||k==='disable_account_request'||config[k]===expected[k];})||Number(content.dataset.applyErrors)>0||
 (expected.usage_refresh_request&&Number(content.dataset.pollRequest)!==expected.usage_refresh_request))){return false;}
 if(revision!==startedRevision){return false;}if(!canRefresh(expected)){return !!expected;}
 localize(content);localize(updated);patch(document.getElementById('status-content'),content);patch(document.getElementById('updated'),updated);wireEditors();
@@ -394,7 +395,7 @@ var b=atob(raw.slice(9)),o=new Uint8Array(b.length);for(var i=0;i<b.length;i++){
 var s=JSON.parse(txt);return (s&&s.state&&s.state.managementKey)||null;}catch(e){return null;}}
 function key(){return sessionStorage.getItem(KEY)||dashKey();}
 function askKey(note){keyForm.hidden=false;say(note||'Enter the management key to save changes.',!!note);keyForm.querySelector('input').focus();}
-var EDITS_KEY='usage-routing-edits',ONCE={usage_refresh_request:1,banked_reset_request:1,rename_account:1,enable_account_request:1};
+var EDITS_KEY='usage-routing-edits',ONCE={usage_refresh_request:1,banked_reset_request:1,rename_account:1,enable_account_request:1,disable_account_request:1};
 var undoBtn=document.getElementById('undo'),redoBtn=document.getElementById('redo'),edits=loadEdits();
 function loadEdits(){try{var h=JSON.parse(sessionStorage.getItem(EDITS_KEY)||'');if(h&&Array.isArray(h.undo)&&Array.isArray(h.redo)){return h;}}catch(e){}return {undo:[],redo:[]};}
 function currentConfig(){try{return JSON.parse(document.getElementById('status-content').dataset.config||'{}');}catch(e){return {};}}
@@ -433,7 +434,7 @@ busy--;if(r.status===401||r.status===403){sessionStorage.removeItem(KEY);pending
 if(!r.ok){say('Save failed: HTTP '+r.status,true);return;}
 remember(values,mode);if(revision!==savedRevision){return;}if(done){done();}say((mode==='undo'?'Undone':mode==='redo'?'Redone':'Saved')+'. Applying…');confirmApplied(values,savedRevision);
 },function(e){busy--;say('Save failed: '+e.message,true);});}
-async function confirmApplied(values,savedRevision){confirming++;var banked=values.banked_reset_request,enable=values.enable_account_request,until=Date.now()+(banked||enable?60000:15000);
+async function confirmApplied(values,savedRevision){confirming++;var banked=values.banked_reset_request,enable=values.enable_account_request||values.disable_account_request,until=Date.now()+(banked||enable?60000:15000);
 try{while(revision===savedRevision&&Date.now()<until){if(await refresh(values)){if(revision===savedRevision){
 var out=banked&&document.querySelector('[data-banked-nonce="'+CSS.escape(banked.split('>')[1])+'"] .bresult'),en=enable&&document.querySelector('[data-enable-nonce="'+CSS.escape(enable.split('>')[1])+'"]');
 if(en){say(en.dataset.key+': '+en.dataset.enableResult,en.dataset.enableOk!=='true');}else{say(out?out.textContent:'Saved and applied.',!!out&&!out.classList.contains('spent'));}}return;}await new Promise(function(resolve){setTimeout(resolve,150);});}
@@ -520,8 +521,14 @@ if(!window.confirm('Use one banked reset of '+b.dataset.account+' now? It clears
 b.disabled=true;save({banked_reset_request:b.dataset.account+'>'+Date.now()});});}
 function wireEnable(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
 b.addEventListener('click',function(){b.disabled=true;save({enable_account_request:b.dataset.account+'>'+Date.now()});});}
+function wireSwitch(cb){cb.disabled=false;if(wired.has(cb)){return;}wired.set(cb,true);
+cb.addEventListener('change',function(){var on=cb.checked,a=cb.dataset.account;cb.checked=!on;
+if(!on){var prov=cb.closest('[data-key^="provider-"]'),others=prov?Array.from(prov.querySelectorAll('input.acct-on:checked')).filter(function(o){return o!==cb;}):[];
+if(!others.length&&!window.confirm('Turn off '+a+'? It is the last account on for this provider, so its requests will fail until you switch one on.')){return;}}
+cb.disabled=true;var v={};v[on?'enable_account_request':'disable_account_request']=a+'>'+Date.now();save(v);});}
 function wireEditors(){
 document.querySelectorAll('section.acct').forEach(wireRename);
+document.querySelectorAll('input.acct-on').forEach(wireSwitch);
 document.querySelectorAll('button.enable-btn').forEach(wireEnable);
 document.querySelectorAll('form.only').forEach(function(f){var sel=f.querySelector('select'),t=f.querySelector('input.only-time'),b=f.querySelector('button');
 sel.disabled=false;t.disabled=false;b.disabled=false;if(wired.has(f)){return;}wired.set(f,true);
@@ -685,10 +692,19 @@ form.setting button:hover{border-color:var(--accent)}
 .accts{position:relative;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:12px}
 .acct{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:14px 16px}
 .acct.pref{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-wash)}
-.acct.disabled>:not(.access){opacity:.6}
+.acct.disabled>:not(.access):not(.head),.acct.disabled .head .name{opacity:.6}
+.acct-switch{margin-left:auto;display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);cursor:pointer;flex-shrink:0}
+.acct-switch input{appearance:none;-webkit-appearance:none;position:relative;width:30px;height:18px;border:1px solid var(--line);border-radius:999px;background:var(--track);margin:0;cursor:pointer}
+.acct-switch input:before{content:"";position:absolute;width:12px;height:12px;left:2px;top:2px;border-radius:50%;background:var(--muted);transition:transform .12s}
+.acct-switch input:checked{background:var(--accent);border-color:var(--accent)}
+.acct-switch input:checked:before{transform:translateX(12px);background:#fff}
+.acct-switch input:disabled{cursor:default;opacity:.55}
+.acct-switch input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.acct-switch.on{color:var(--ink2)}
 .head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
 .name{font-weight:650;font-size:15px}
 .head .rank{margin-left:auto}
+.head form.rename:not([hidden])~.acct-switch{display:none}
 .rename-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-2px 0 -2px -4px;padding:0;border:0;border-radius:5px;background:none;color:var(--muted);cursor:pointer;opacity:.55}
 .acct:hover .rename-btn,.rename-btn:focus-visible{opacity:1}
 .rename-btn:hover{color:var(--ink);background:var(--accent-wash)}
@@ -850,7 +866,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{define "pace"}}<span class="pace{{if eq .State "exhausted"}} exhausted{{end}}" tabindex="0" role="img" aria-label="{{or .Label "Pace unavailable"}}" title="{{or .Label "Pace unavailable"}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{if eq .State "exhausted"}}<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>{{else if eq .State "ahead"}}<path d="m3 17 6-6 4 4 8-10M15 5h6v6"/>{{else if eq .State "under"}}<path d="m3 7 6 6 4-4 8 10M15 19h6v-6"/>{{else if eq .State "on"}}<path d="M4.9 19a9 9 0 1 1 14.2 0M12 13l4-5"/><circle cx="12" cy="13" r="1"/>{{else}}<path d="M7 12h10"/>{{end}}</svg></span>{{end}}
 {{define "time"}}{{if .ISO}}<time datetime="{{.ISO}}" data-f="{{.F}}">{{.Text}}</time>{{else}}{{.Text}}{{end}}{{end}}
 {{define "watchhead"}}{{.Label}}{{if .At}} {{template "time" (dict "ISO" .At "F" "moment" "Text" .AtText)}}{{end}}{{if .Text}}: “{{.Text}}”{{end}}{{end}}
-{{define "access"}}{{$out := eq .Access "refresh-revoked"}}<div class="access{{if not .Access}} off{{end}}" data-key="access"><div class="atext"><b>{{if $out}}Signed out{{else if .Access}}No access{{else}}Turned off{{end}}</b><span class="ahint">{{if $out}}Its login expired or was revoked. Sign in again with this account on the OAuth page; if it stays off afterwards, press Enable.{{else if .Access}}Its subscription or account access ended. Once it is back, press Enable.{{else}}Turned off in the proxy. Enable puts it back into rotation.{{end}}</span>{{with .Enable}}{{if not .OK}}<span class="aresult">{{.Result}}</span>{{end}}{{end}}</div><div class="aact">{{if $out}}<a class="abtn primary" href="/management.html#/oauth" target="_blank" rel="noopener">Sign in again</a>{{end}}<button type="button" class="abtn enable-btn{{if not $out}} primary{{end}}" data-account="{{.Account}}" disabled>Enable</button></div></div>{{end}}
+{{define "access"}}{{$out := eq .Access "refresh-revoked"}}<div class="access{{if not .Access}} off{{end}}" data-key="access"><div class="atext"><b>{{if $out}}Signed out{{else if .Access}}No access{{else}}Turned off{{end}}</b><span class="ahint">{{if $out}}Its login expired or was revoked. Sign in again with this account on the OAuth page; if it stays off afterwards, press Enable.{{else if .Access}}Its subscription or account access ended. Once it is back, press Enable.{{else}}Not used until you switch it on (top right).{{end}}</span>{{with .Enable}}{{if not .OK}}<span class="aresult">{{.Result}}</span>{{end}}{{end}}</div><div class="aact">{{if $out}}<a class="abtn primary" href="/management.html#/oauth" target="_blank" rel="noopener">Sign in again</a>{{end}}{{if .Access}}<button type="button" class="abtn enable-btn{{if not $out}} primary{{end}}" data-account="{{.Account}}" disabled>Enable</button>{{end}}</div></div>{{end}}
 {{define "meter"}}<div class="meter" data-key="{{.Label}}"><div class="row"><span>{{.Label}}</span><span class="balance"><span class="val">{{if ge .W 0}}{{.W}}% <small>left</small>{{else}}<small>No data</small>{{end}}</span>{{template "pace" .Pace}}</span></div>
 <div class="track" data-label="{{.Label}}" data-w="{{.W}}"{{if .Pace.TimeLeft}} data-t="{{width .Pace.TimeLeft}}"{{end}}{{if .Limit.Field}}{{if .Limit.On}} data-limit="{{.Limit.Value}}"{{end}}{{else if ge .L 0}} data-limit="{{.L}}"{{end}}><div class="fills"><div class="bar" role="meter" aria-label="{{.Label}} left" aria-valuemin="0" aria-valuemax="100"{{if ge .W 0}} aria-valuenow="{{.W}}"{{end}} style="width:{{if ge .W 0}}{{.W}}{{else}}0{{end}}%"></div>{{if .Limit.Field}}<div class="reserve" style="width:{{reserve .W .Limit.Value}}%"{{if not .Limit.On}} hidden{{end}}></div>{{end}}{{with gap .W .Pace}}<div class="gap{{if .Over}} over{{end}}" style="left:{{.From}}%;width:{{.Size}}%" aria-label="{{.Title}}"></div>{{end}}</div>{{if .Limit.Field}}<div class="mark" style="left:{{.Limit.Value}}%"{{if not .Limit.On}} hidden{{end}} aria-hidden="true"></div><input class="limit-slider" type="range" min="0" max="100" step="1" value="{{.Limit.Value}}" aria-label="{{.Label}} limit for {{.Account}}, percent left"{{if not .Limit.On}} hidden{{end}} disabled>{{else if ge .L 0}}<div class="mark" style="left:{{.L}}%" title="limit {{.L}}%" aria-hidden="true"></div>{{end}}</div>
 <div class="when">{{if .At}}resets {{template "time" (dict "ISO" .ISO "F" "day" "Text" .At)}}{{if .In}} · {{.In}}{{end}}{{else}}reset time unknown{{end}}</div>
@@ -870,7 +886,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{with .Only}}{{if .Account}}<div class="only-banner" data-key="only"><span>Only <b>{{.Account}}</b> is used{{if eq .Mode "time"}} until {{template "time" (dict "ISO" .Until "F" "moment" "Text" .UntilText)}}{{else if eq .Mode "used-up"}} until it is used up{{else}} until you switch it off{{end}}; the other accounts are paused.</span><button type="button" class="abtn only-stop" data-field="{{.Field}}" data-until-field="{{.UntilField}}" disabled>Use all accounts</button></div>{{end}}{{end}}
 <div class="accts">{{range .Accounts}}
 <section data-key="{{.Account}}" class="acct{{if .Preferred}} pref{{end}}{{if not .Enabled}} disabled{{end}}"{{with .Enable}} data-enable-nonce="{{.Nonce}}" data-enable-result="{{.Result}}" data-enable-ok="{{.OK}}"{{end}}>
-<div class="head"><div class="name"{{if .Preferred}} title="Selected for new conversations"{{end}}>{{.Account}}</div><button type="button" class="rename-btn" aria-label="Rename {{.Account}}" title="Rename" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button><form class="rename" data-old="{{.Account}}" hidden><input type="text" value="{{.Account}}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="New name for {{.Account}}"><button type="submit">Save</button><button type="button" class="cancel">Cancel</button></form></div>
+<div class="head"><div class="name"{{if .Preferred}} title="Selected for new conversations"{{end}}>{{.Account}}</div><button type="button" class="rename-btn" aria-label="Rename {{.Account}}" title="Rename" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button><form class="rename" data-old="{{.Account}}" hidden><input type="text" value="{{.Account}}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="New name for {{.Account}}"><button type="submit">Save</button><button type="button" class="cancel">Cancel</button></form>{{$on := or .Enabled .Stopped}}<label class="acct-switch{{if $on}} on{{end}}" title="{{if $on}}On: in rotation. Switch off to stop using {{.Account}} until you switch it on again.{{else}}Off: not used. Switch on to put {{.Account}} back into rotation.{{end}}"><span class="sw-state">{{if $on}}On{{else}}Off{{end}}</span><input type="checkbox" class="acct-on" role="switch" data-account="{{.Account}}"{{if $on}} checked{{end}} aria-label="{{.Account}} in rotation" disabled></label></div>
 {{template "meter" (dict "Label" "5-hour window" "W" (width .FivePct) "L" (width .LimitPct) "At" .FiveAt "ISO" .FiveISO "In" .FiveIn "Limit" .FiveLimit "Account" .Account "Pace" .FivePace)}}
 {{template "meter" (dict "Label" "Weekly" "W" (width .WeekPct) "L" (width .LimitPct) "At" .WeekAt "ISO" .WeekISO "In" .WeekIn "Limit" .WeekLimit "Account" .Account "Pace" .WeekPace)}}
 

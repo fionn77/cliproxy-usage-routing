@@ -21,7 +21,7 @@ LOCAL = localtime.LOCAL
 # Commands that talk to the proxy; the switches live in its config
 # (Plugins page → usage-routing), so enable/disable/set need it too.
 NEEDS_KEY = {"status", "run", "live", "reset-priorities", "enable", "disable", "set", "limit", "policy", "dashboard-init", "rename", "only", "mcp",
-             "resets", "banked", "enable-account"}
+             "resets", "banked", "enable-account", "disable-account"}
 
 
 def _when(iso: str | None, now: datetime) -> str:
@@ -245,25 +245,56 @@ def enable_account(api: Management, policy: dict, alias: str, nonce: str = "") -
     return outcome
 
 
-def apply_enable_request(api: Management | None = None) -> None:
-    """Carry out Enable from the Usage routing page (`enable_account_request`:
-    "alias>nonce"). Cleared whether or not it applied; the page waits for the
-    outcome with that nonce. Never blocks a run."""
+def disable_account(api: Management, policy: dict, alias: str, nonce: str = "") -> dict:
+    """Turn an account off by hand (caller holds the run lock); records the
+    outcome for the page next to Enable's. Returns {ok, code, text}."""
+    now = controller.now_utc()
+    name = policy_mod.resolve_account(policy, alias)
+    auth_file = next((f for f in api.auth_files() if f["name"] == name), None)
+    state = controller.load_state()
+    if not auth_file:
+        outcome = {"ok": False, "code": "error", "text": f"Not turned off: no account {alias}."}
+    else:
+        try:
+            outcome = health.disable(api, auth_file, state, now)
+        except ManagementError as exc:
+            outcome = {"ok": False, "code": "error", "text": f"Not turned off: {exc}."}
+        state.setdefault("enable_results", {})[name] = {**outcome, "nonce": nonce, "at": now.isoformat()}
+    controller.save_state(state)
+    print(f"disable {alias}: {outcome['text']}")
+    return outcome
+
+
+def apply_switch_requests(api: Management | None = None) -> None:
+    """Carry out the card switch and Enable from the Usage routing page
+    (`enable_account_request` / `disable_account_request`: "alias>nonce").
+    Each is cleared whether or not it applied; the page waits for the outcome
+    with that nonce. Never blocks a run."""
     try:
         api = api or Management()
-        raw = (api.plugin_config(policy_mod.PLUGIN_ID) or {}).get("enable_account_request")
-        if not raw or not isinstance(raw, str):
-            return
-        api.patch_plugin_config(policy_mod.PLUGIN_ID, {"enable_account_request": ""})
-        alias, _, nonce = raw.partition(">")
-        enable_account(api, policy_mod.load(), alias.strip(), nonce.strip())
+        config = api.plugin_config(policy_mod.PLUGIN_ID) or {}
+        for field, action in (("enable_account_request", enable_account),
+                              ("disable_account_request", disable_account)):
+            raw = config.get(field)
+            if not raw or not isinstance(raw, str):
+                continue
+            api.patch_plugin_config(policy_mod.PLUGIN_ID, {field: ""})
+            alias, _, nonce = raw.partition(">")
+            action(api, policy_mod.load(), alias.strip(), nonce.strip())
     except (ManagementError, ValueError, OSError) as exc:
-        print(f"warning: enable request not applied: {exc}", file=sys.stderr)
+        print(f"warning: enable/disable request not applied: {exc}", file=sys.stderr)
+
 
 
 def cmd_enable_account(args, policy):
     with controller.run_lock(wait=True) as _:
         outcome = enable_account(Management(), policy, args.account)
+    sys.exit(0 if outcome["ok"] else 1)
+
+
+def cmd_disable_account(args, policy):
+    with controller.run_lock(wait=True) as _:
+        outcome = disable_account(Management(), policy, args.account)
     sys.exit(0 if outcome["ok"] else 1)
 
 
@@ -362,7 +393,7 @@ def run_cycle(args, policy, source):
                 return None, policy, source
             apply_rename_request()
             apply_banked_request()
-            apply_enable_request()
+            apply_switch_requests()
             name_new_accounts()
             latest, latest_source = load_policy("run")
             report = controller.cycle(latest, dry_run=False, cached_only=observations is None,
@@ -691,6 +722,9 @@ def build_parser():
                                                "its subscription, e.g. `enable-account claude-gmail`; "
                                                "checks access at once and turns it off again if still refused")
     p.add_argument("account")
+    p = sub.add_parser("disable-account", help="turn an account off by hand, e.g. `disable-account claude-john`; "
+                                                "it stays off until `enable-account` (limits never turn it back on)")
+    p.add_argument("account")
     sub.add_parser("reset-priorities", help="set every managed account back to priority 0 (plain round-robin)")
     p = sub.add_parser("rename", help="rename an account everywhere, e.g. `rename codex-outlook codex-free`")
     p.add_argument("old")
@@ -778,5 +812,7 @@ def main(argv=None):
             cmd_rename(args, policy)
         elif args.command == "enable-account":
             cmd_enable_account(args, policy)
+        elif args.command == "disable-account":
+            cmd_disable_account(args, policy)
     except (ValueError, ManagementError) as exc:
         sys.exit(f"cliproxy-usage: {exc}")

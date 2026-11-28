@@ -208,7 +208,7 @@ class EnableAccount(unittest.TestCase):
         api.plugin = {"enable_account_request": "claude-gmail.json>1800"}
         with mock.patch.object(policy_mod, "load", return_value=self.policy), \
                 mock.patch.object(controller, "now_utc", return_value=NOW):
-            cli.apply_enable_request(api)
+            cli.apply_switch_requests(api)
         self.assertEqual(api.writes[0], ("plugin", {"enable_account_request": ""}))
         self.assertFalse(api.files[0]["disabled"])
         view = status_page.enable_view(controller.enable_result_of(controller.load_state(), "claude-gmail.json", NOW))
@@ -219,3 +219,51 @@ class EnableAccount(unittest.TestCase):
         out = self.enable(api)
         self.assertEqual(out["code"], "already")
         self.assertFalse(api.writes)
+
+
+class TurnOff(unittest.TestCase):
+    """The card's on/off switch and `disable-account`: off by hand, and it stays off."""
+    setUp = cycle_tests.Cycle.setUp
+
+    def disable(self, api, alias="claude-gmail.json", nonce="1900"):
+        with mock.patch.object(controller, "now_utc", return_value=NOW):
+            return cli.disable_account(api, self.policy, alias, nonce)
+
+    def test_turned_off_by_hand_stays_off_through_cycles(self):
+        api = FakeAPI(files(), BODIES)
+        out = self.disable(api)
+        self.assertEqual((out["ok"], out["code"]), (True, "disabled"))
+        self.assertEqual(api.writes, [("claude-gmail.json", "off")])
+        self.assertEqual(controller.load_state()["enable_results"]["claude-gmail.json"]["nonce"], "1900")
+        report = controller.cycle(self.policy, dry_run=False, now=NOW, api=api)
+        self.assertTrue(api.files[0]["disabled"])
+        self.assertNotEqual(report["decisions"]["claude"]["preferred"], "claude-gmail.json")
+        row = next(r for r in report["accounts"] if r["name"] == "claude-gmail.json")
+        self.assertEqual((row["enabled"], row["stopped"], row["enable"]["text"]),
+                         (False, False, health.DISABLED_TEXT))
+
+    def test_an_account_paused_at_its_limit_becomes_off_by_hand(self):
+        data = files()
+        data[0]["disabled"] = True
+        api = FakeAPI(data, BODIES)
+        controller.save_state({"stopped": {"claude-gmail.json": {"since": NOW.isoformat(), "reason": "5h", "until": None}}})
+        out = self.disable(api)
+        self.assertEqual(out["code"], "disabled")
+        self.assertNotIn("claude-gmail.json", controller.load_state()["stopped"])
+
+    def test_an_account_already_off_is_left_alone(self):
+        data = files()
+        data[0]["disabled"] = True
+        api = FakeAPI(data, BODIES)
+        self.assertEqual(self.disable(api)["code"], "already")
+        self.assertFalse(api.writes)
+
+    def test_page_request_is_cleared_and_applied(self):
+        api = FakeAPI(files(), BODIES)
+        api.plugin = {"disable_account_request": "claude-gmail.json>2000"}
+        with mock.patch.object(policy_mod, "load", return_value=self.policy), \
+                mock.patch.object(controller, "now_utc", return_value=NOW):
+            cli.apply_switch_requests(api)
+        self.assertEqual(api.writes[:2], [("plugin", {"disable_account_request": ""}), ("claude-gmail.json", "off")])
+        view = status_page.enable_view(controller.enable_result_of(controller.load_state(), "claude-gmail.json", NOW))
+        self.assertEqual(view, {"result": health.DISABLED_TEXT, "ok": True, "nonce": "2000"})

@@ -101,6 +101,7 @@ def enforce(api, accounts, policy: dict, state: dict, now, dry_run: bool):
 
 
 ENABLED_TEXT = "On again."
+DISABLED_TEXT = "Turned off. It stays off until you switch it on."
 STILL_OFF_TEXT = {
     "refresh-revoked": "Still signed out, so it is off again. Sign in again on the OAuth page, then press Enable.",
     "access-ended": "Still no access, so it is off again. Restore the subscription, then press Enable.",
@@ -145,3 +146,17 @@ def enable(api, auth_file: dict, state: dict, now) -> dict:
     why = f"HTTP {status}" if status else "no answer"
     return {"ok": True, "code": "unchecked",
             "text": f"On. The access check got {why}; the controller keeps checking."}
+
+
+def disable(api, auth_file: dict, state: dict, now) -> dict:
+    """Explicit turn-off (the card's switch, `disable-account`; caller holds the
+    run lock and saves `state`). The account becomes disabled by hand: limits,
+    Use only and quota resets never turn it back on. Returns {ok, code, text}."""
+    name = auth_file["name"]
+    held = name in (state.get("stopped") or {})
+    off = auth_file.get("disabled") or auth_file.get("status") == "disabled"
+    if off and not held:
+        return {"ok": True, "code": "already", "text": "Already off."}
+    api.set_disabled(name, True)
+    state.setdefault("stopped", {}).pop(name, None)
+    return {"ok": True, "code": "disabled", "text": DISABLED_TEXT}
