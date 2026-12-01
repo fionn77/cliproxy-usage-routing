@@ -244,8 +244,9 @@ interceptor answers like the provider does when its usage is gone, one HTTP
 
 - Claude-format requests (`/v1/messages`): Anthropic's `rate_limit_error` with
   the `anthropic-ratelimit-unified-*` headers (status `rejected`, reset,
-  window). Claude Code stops at once and shows
-  `API Error: Request rejected (429) · You've hit your usage limit. It resets at 19:10 (in 1h 4m) ...`.
+  window). The error text includes the local reset time and a countdown such
+  as `It resets at 19:10 (reset after 1h4m0s)`. T3 Code reads that countdown
+  from Claude Code's 429 when the reset headers do not reach the thread.
 - Other formats (`/v1/responses`, `/v1/chat/completions`): OpenAI's
   `usage_limit_reached` with `resets_at`, plus the `x-codex-*` headers for
   Codex models. Codex shows its own "You've hit your usage limit. Try again at

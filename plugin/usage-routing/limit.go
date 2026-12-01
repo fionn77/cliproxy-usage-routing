@@ -237,8 +237,14 @@ func limitReply(provider, sourceFormat string, b *limitBlock, now time.Time) int
 	if why == "" {
 		why = "is at the limit set on the Usage routing page"
 	}
-	message := fmt.Sprintf("You've hit your usage limit. It resets at %s (in %s): every %s account %s.",
-		b.UntilText, countdown(wait), providerTitle[provider], why)
+	resetIn := "in " + countdown(wait)
+	if sourceFormat == "claude" {
+		// In gateway auth mode Claude Code forwards the text of the 429 to T3.
+		// T3's cooldown parser reads "(reset after XhYmZs)" from that text.
+		resetIn = "reset after " + (time.Duration(seconds) * time.Second).String()
+	}
+	message := fmt.Sprintf("You've hit your usage limit. It resets at %s (%s): every %s account %s.",
+		b.UntilText, resetIn, providerTitle[provider], why)
 	h := map[string][]string{
 		"Content-Type": {"application/json"},
 		"Retry-After":  {strconv.FormatInt(seconds, 10)},

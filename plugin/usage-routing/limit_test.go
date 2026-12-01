@@ -59,7 +59,7 @@ func TestClaudeRequestGetsAnthropicStyleLimit(t *testing.T) {
 	}
 	json.Unmarshal(resp.ResponseBody, &body)
 	if body.Type != "error" || body.Error.Type != "rate_limit_error" ||
-		!strings.Contains(body.Error.Message, "resets at 19:10 (in 2h 10m)") || !strings.Contains(body.Error.Message, "every Claude account") {
+		!strings.Contains(body.Error.Message, "resets at 19:10 (reset after 2h10m0s)") || !strings.Contains(body.Error.Message, "every Claude account") {
 		t.Fatalf("body: %s", resp.ResponseBody)
 	}
 	// The host decodes these exact keys (pluginapi.RequestInterceptResponse).
@@ -67,6 +67,26 @@ func TestClaudeRequestGetsAnthropicStyleLimit(t *testing.T) {
 	for _, key := range []string{`"Terminate":true`, `"StatusCode":429`, `"ResponseHeaders":`, `"ResponseBody":"`} {
 		if !strings.Contains(string(raw), key) {
 			t.Fatalf("wire form lacks %s: %s", key, raw)
+		}
+	}
+}
+
+func TestClaudeResetDelayMatchesRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		delay   time.Duration
+		elapsed time.Duration
+		header  string
+		message string
+	}{
+		{time.Second, 500 * time.Millisecond, "1", "(reset after 1s)"},
+		{95 * time.Second, 0, "95", "(reset after 1m35s)"},
+		{49*time.Hour + 2*time.Second, 0, "176402", "(reset after 49h0m2s)"},
+	} {
+		block := fiveHourBlock()
+		block.UntilUnix = limitNow.Add(tc.delay).Unix()
+		resp := limitReply("claude", "claude", block, limitNow.Add(tc.elapsed))
+		if resp.ResponseHeaders["Retry-After"][0] != tc.header || !strings.Contains(string(resp.ResponseBody), tc.message) {
+			t.Errorf("%s: %s %v", tc.delay, resp.ResponseBody, resp.ResponseHeaders)
 		}
 	}
 }
@@ -85,7 +105,8 @@ func TestOpenAIFormatGetsUsageLimitReached(t *testing.T) {
 	}
 	json.Unmarshal(resp.ResponseBody, &body)
 	if resp.StatusCode != 429 || body.Error.Type != "usage_limit_reached" || body.Error.ResetsAt != block.UntilUnix ||
-		body.Error.LimitWindowMinutes != 10080 || resp.ResponseHeaders["X-Codex-Primary-Window-Minutes"][0] != "300" {
+		body.Error.LimitWindowMinutes != 10080 || resp.ResponseHeaders["X-Codex-Primary-Window-Minutes"][0] != "300" ||
+		!strings.Contains(string(resp.ResponseBody), "resets at 19:10 (in 2h 10m)") {
 		t.Fatalf("codex reply: %d %s %v", resp.StatusCode, resp.ResponseBody, resp.ResponseHeaders)
 	}
 	// A Claude model asked for in OpenAI format gets the OpenAI shape, without Codex headers.
