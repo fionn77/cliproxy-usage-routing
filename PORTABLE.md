@@ -130,6 +130,14 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
 
 ## Change log (portability-relevant)
 
+- 2026-12-19: Plugin 1.26.0 adds an optional T3 Code hub for timed Claude
+  pauses when no account is known to be ready. Requires a T3 version that pools CLIProxyAPI
+  hubs by origin and an existing trusted management-key store. Add the
+  same-origin base path `/v0/management/plugins/usage-routing/t3` as a
+  second hub. Its authenticated `GET .../v0/management/auth-files` and
+  `POST .../v0/management/api-call` use the existing status file. Rebuild
+  the plugin and restart the proxy to load the routes.
+
 - 2026-11-23: Optional MCP endpoint (`cliproxy-usage mcp`,
   `cliproxy-usage-mcp.service`, settings `CLIPROXY_MCP`, `CLIPROXY_MCP_HOST`,
   `CLIPROXY_MCP_PORT`), stdlib only, loopback by default and without its own

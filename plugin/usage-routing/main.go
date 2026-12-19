@@ -59,7 +59,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.25.0"
+	version              = "1.26.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -215,6 +215,10 @@ func handleMethod(method string, request []byte) ([]byte, bool) {
 		}), true
 	case "management.register":
 		return okEnvelope(map[string]any{
+			"routes": []map[string]string{
+				{"Method": "GET", "Path": recoveryBase + "auth-files"},
+				{"Method": "POST", "Path": recoveryBase + "api-call"},
+			},
 			"resources": []map[string]string{{
 				"Path":        "/status",
 				"Menu":        "Usage routing",
@@ -222,6 +226,16 @@ func handleMethod(method string, request []byte) ([]byte, bool) {
 			}},
 		}), true
 	case "management.handle":
+		var req struct {
+			Method, Path string
+			Body         []byte
+		}
+		if json.Unmarshal(request, &req) == nil {
+			if path, ok := strings.CutPrefix(req.Path, "/v0/management"+recoveryBase); ok {
+				now := time.Now()
+				return recoveryReply(req.Method, path, req.Body, snapshot(statusPath, now), now), true
+			}
+		}
 		return okEnvelope(map[string]any{
 			"StatusCode": 200,
 			"Headers": map[string][]string{

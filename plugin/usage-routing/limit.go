@@ -67,6 +67,8 @@ type interceptResponse struct {
 type statusSnapshot struct {
 	at        time.Time
 	blocks    map[string]*limitBlock
+	pausedClaude []pausedAccount
+	claudeReady bool
 	soonest   map[string]time.Time // each provider's soonest 5-hour reset (test replies)
 	loaded    bool
 }
@@ -120,6 +122,14 @@ func parseSnapshot(path string) statusSnapshot {
 			snap.blocks[p.Name] = p.LimitBlock
 		}
 		for _, a := range p.Accounts {
+			if p.Name == "claude" && a.Enabled && (a.Class == "ok" || a.Class == "low-5h") {
+				snap.claudeReady = true
+			}
+			if p.Name == "claude" && a.Stopped && !a.Enabled && a.BackAt != "" {
+				if until, err := time.Parse(time.RFC3339Nano, a.BackAt); err == nil {
+					snap.pausedClaude = append(snap.pausedClaude, pausedAccount{a.Account, until})
+				}
+			}
 			if at, err := time.Parse(time.RFC3339Nano, a.FiveISO); err == nil {
 				if cur, ok := snap.soonest[p.Name]; !ok || at.Before(cur) {
 					snap.soonest[p.Name] = at

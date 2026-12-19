@@ -146,6 +146,7 @@ type account struct {
 	Preferred bool         `json:"preferred"`
 	Enabled   bool         `json:"enabled"`
 	Stopped   bool         `json:"stopped"`
+	BackAt    string       `json:"stopped_until"`
 	OnlyHeld  bool         `json:"only_held"`
 	Limit     string       `json:"limit"`
 	LimitPct  *float64     `json:"limit_pct"`

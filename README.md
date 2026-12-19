@@ -276,6 +276,33 @@ provider block).
 Requests that bypass the proxy (the Claude or ChatGPT apps signed in directly)
 are not limited.
 
+### Show the next Claude pool reset in T3 Code
+
+T3's CLIProxyAPI hub skips disabled credentials. When the controller pauses
+one account at its floor and the others run out, the Session tooltip can
+therefore miss the first account due back.
+
+With plugin 1.26.0 or later, keep the ordinary hub and add a second
+**CLIProxyAPI hub** in T3's **Settings → Providers → Usage providers**.
+Use the same origin as the Claude provider, with the path
+`/v0/management/plugins/usage-routing/t3`, and the same management key
+through T3's protected settings. Only configure this on a trusted T3 server
+that already holds the proxy's admin key. Name the hub **Paused accounts**.
+
+When no Claude account is known to be ready, the second hub supplies a
+Session window for each timed controller pause, even if another account’s
+usage reading has expired. It shows zero usable quota until the pause
+ends. T3 combines these with the ordinary hub's windows and shows the first
+refill. The percentage is T3's estimate of the returning share of the pool.
+Weekly readings come from the ordinary hub. Pauses disappear on refresh
+when the pool reopens, the status expires or the hold ends. Check **Usage →
+Limits → Refresh limits** after setup. Remove the second hub to undo the
+display integration.
+
+The plugin answers only its own authenticated account list and Claude
+usage lookup from the local status snapshot. It uses aliases, sends no
+provider requests and cannot redeem credits or route a model call.
+
 ## Your account order
 
 Above each provider's cards are two lists, **5-hour window** and **Weekly**.
