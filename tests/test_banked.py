@@ -1,3 +1,4 @@
+import argparse
 import copy
 import json
 import tempfile
@@ -159,6 +160,121 @@ class PageRequest(unittest.TestCase):
         self.assertEqual((view["result"], view["nonce"], view["available"]), ("Limits reset.", "1700", 0))
 
 
+EXPIRES = GRANT["ends_at"]
+EXPIRY = datetime.fromisoformat(EXPIRES)
+
+
+class ExpiringGrant(unittest.TestCase):
+    """expires_by: only a reset that is about to expire is spent."""
+
+    def test_claude_skips_a_grant_that_lasts_longer(self):
+        cedar = copy.deepcopy(CEDAR)
+        cedar["grants"].append({**GRANT, "id": "a_later", "ends_at": "2026-11-20T16:00:00+00:00"})
+        cedar["next_grant_id"] = "a_later"
+        now = EXPIRY - timedelta(minutes=1)
+        self.assertEqual(banked.claude_grant(cedar, now)["id"], "a_later")
+        self.assertEqual(banked.claude_grant(cedar, now, EXPIRY)["id"], "opus_5_5_launch")
+        self.assertIsNone(banked.claude_grant(cedar, now, EXPIRY - timedelta(hours=1)))
+
+    def test_codex_checks_the_credit_list_first(self):
+        credit = {"id": "c1", "status": "available", "reset_type": "codex_rate_limits", "expires_at": "2026-11-20T00:00:00Z"}
+        answers = {("GET", banked.CODEX_CREDITS_URL): (200, {"credits": [credit]}),
+                   ("POST", banked.CODEX_CONSUME_URL): (200, {"code": "reset"})}
+        base, name = {**BASE, "header": {"x": "y"}}, {"name": "codex-plus.json"}
+        api = FakeAPI(answers)
+        self.assertEqual(banked.use(api, "codex", name, base, {}, NOW, EXPIRY)["code"], "blocked")
+        self.assertEqual([c["method"] for c in api.calls], ["GET"])
+        credit["expires_at"] = "2026-10-22T16:00:00Z"
+        self.assertTrue(banked.use(FakeAPI(answers), "codex", name, base, {}, NOW, EXPIRY)["spent"])
+
+    def test_claude_lost_answer_counts_once_the_grant_is_gone(self):
+        used = copy.deepcopy(CLAUDE_USAGE)
+        used["cedar_ember"]["grants"][0].update(resets_left=0, usable_now=False)
+        answers = CLAUDE_ANSWERS((502, {}))
+        answers[("GET", banked.CLAUDE_API + "/api/oauth/usage")] = [(200, CLAUDE_USAGE), (200, used)]
+        api, state = FakeAPI(answers), {}
+        with self.assertRaises(banked.BankedError):
+            banked.use(api, "claude", {"name": "claude-gmail.json"}, BASE, state, NOW, EXPIRY)
+        out = banked.use(api, "claude", {"name": "claude-gmail.json"}, BASE, state, NOW, EXPIRY)
+        self.assertEqual((out["spent"], [c["method"] for c in api.calls].count("POST")), (True, 1))
+
+
+class AutoUse(unittest.TestCase):
+    setUp = PageRequest.setUp
+
+    def run_at(self, api, before, policy=None):
+        """One run's automatic step, that long before the expiry."""
+        if policy is None:
+            policy = sample_policy()
+        with mock.patch.object(controller, "now_utc", return_value=EXPIRY - before):
+            cli.use_expiring_banked(policy, api)
+        return controller.load_state()
+
+    def bank(self, **entry):
+        controller.save_state({"banked": {"claude-gmail.json": {
+            "available": 1, "usable": True, "expires": EXPIRES,
+            "observed_at": (EXPIRY - timedelta(minutes=5)).isoformat(), **entry}}})
+
+    def test_used_one_minute_before_expiry_and_only_once(self):
+        self.bank()
+        api = FakeAPI(CLAUDE_ANSWERS((200, {"result": "reset"})))
+        self.run_at(api, timedelta(seconds=61))
+        self.assertEqual(api.calls, [])
+        state = self.run_at(api, timedelta(seconds=60))
+        result = state["banked_results"]["claude-gmail.json"]
+        self.assertEqual((result["spent"], result["auto"]), (True, True))
+        self.assertIn("automatically", result["text"])
+        self.assertEqual((api.cooldowns, len(api.calls)), (["1"], 3))
+        self.assertIn("usage_refresh_request", api.patches[-1])
+        self.bank()                      # an older reading comes back: still settled
+        controller.save_state({**controller.load_state(), "banked_auto": state["banked_auto"]})
+        self.run_at(api, timedelta(seconds=30))
+        self.assertEqual(len(api.calls), 3)
+
+    def test_an_error_is_retried_and_a_refusal_is_not(self):
+        self.bank()
+        api = FakeAPI(CLAUDE_ANSWERS([(429, {}), (200, {"result": "not_limited"})]))
+        self.assertNotIn("banked_auto", self.run_at(api, timedelta(seconds=60)))
+        result = self.run_at(api, timedelta(seconds=45))["banked_results"]["claude-gmail.json"]
+        self.assertTrue(result["text"].startswith("Expiring reset not used:"))
+        calls = len(api.calls)
+        self.run_at(api, timedelta(seconds=30))
+        self.assertEqual(len(api.calls), calls)
+
+    def test_never_after_expiry_without_a_reset_or_switched_off(self):
+        api = FakeAPI({})
+        self.bank()
+        self.run_at(api, timedelta(0))
+        for change in (lambda p: policy_mod.set_switch(p, "banked-auto-use", False),
+                       lambda p: policy_mod.set_switch(p, "controller", False)):
+            policy = sample_policy()
+            change(policy)
+            self.run_at(api, timedelta(seconds=30), policy)
+        for entry in ({"available": 0}, {"expires": None}):
+            self.bank(**entry)
+            self.run_at(api, timedelta(seconds=30))
+        self.assertEqual(api.calls, [])
+
+    def test_no_scheduled_poll_starts_shortly_before(self):
+        self.bank()
+        policy = sample_policy()
+        args = argparse.Namespace(dry_run=False, settings_only=False, scheduled=True)
+        for before, polls in ((timedelta(minutes=5), 1), (timedelta(minutes=3), 0)):
+            with mock.patch.object(controller, "now_utc", return_value=EXPIRY - before), \
+                    mock.patch.object(controller, "deferring_unit", return_value=None), \
+                    mock.patch.object(controller, "collect", return_value=([], {})) as collect, \
+                    mock.patch.object(controller, "cycle", return_value={}), \
+                    mock.patch.object(cli, "Management"), \
+                    mock.patch.object(cli, "load_policy", return_value=(policy, "dashboard")), \
+                    mock.patch.object(cli.reset_watch, "run_due", return_value={}), \
+                    mock.patch.multiple(cli, apply_rename_request=mock.DEFAULT, apply_banked_request=mock.DEFAULT,
+                                        apply_switch_requests=mock.DEFAULT, name_new_accounts=mock.DEFAULT), \
+                    mock.patch.object(status_page, "build", return_value={}), \
+                    mock.patch.object(status_page, "write"):
+                cli.run_cycle(args, policy, "dashboard")
+            self.assertEqual(collect.call_count, polls)
+
+
 class Reminders(unittest.TestCase):
     def account(self, available, expires=None, soon=False):
         return {"banked": available, "banked_expires": expires, "banked_soon": soon}
@@ -172,6 +288,15 @@ class Reminders(unittest.TestCase):
                                 self.account(1, "2026-10-19T16:00:00+00:00", False), NOW)
         self.assertEqual([n["kind"] for n in soon], ["banked_expiring"])
         self.assertEqual(ha.banked_events("claude", "claude-gmail", self.account(0), self.account(1), NOW), [])
+
+    def test_automatic_use_is_announced_and_reported(self):
+        a = {**self.account(1, "2026-10-19T16:00:00+00:00", True), "banked_auto_use": True}
+        self.assertIn("used automatically", ha.banked_events("claude", "claude-gmail", a, self.account(0), NOW)[0]["message"])
+        done = {"banked_auto_result": {"spent": True, "text": "Used."}}
+        self.assertEqual([n["kind"] for n in ha.banked_auto_events("claude", "claude-gmail", done, {})], ["banked_auto_used"])
+        self.assertEqual(ha.banked_auto_events("claude", "claude-gmail", done, done), [])
+        failed = {"banked_auto_result": {"spent": False, "text": "Not used."}}
+        self.assertEqual([n["kind"] for n in ha.banked_auto_events("claude", "claude-gmail", failed, {})], ["banked_auto_failed"])
 
     def test_soon_is_two_days(self):
         self.assertTrue(ha._expires_soon({"available": 1, "expires": "2026-10-20T10:00:00+00:00"}, NOW.isoformat()))

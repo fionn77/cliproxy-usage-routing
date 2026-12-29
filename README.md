@@ -434,9 +434,9 @@ community trackers that follow those accounts. It is **off** by default
   UTC are understood), "today"/"by EOD PST" midnight there that day,
   "tomorrow" the next. The page and the card show it in your own zone with a
   countdown ("in 9 h 12 min").
-- **Banked resets never act.** A reset you apply yourself (banked, "save for
-  later") is reported and notified only; it never pauses limits. Use it when
-  you choose, in the provider's usage settings.
+- **Banked reset posts never act.** News of a reset you apply yourself (banked,
+  "save for later") is reported and notified only; it never pauses limits. For
+  the ones your accounts hold, see [Banked resets](#banked-resets).
 - **What it does.** An announced reset is *pending* until the provider's own
   usage drops early (a reading 5+ points lower well before its window's
   reset: the reset landed), a tracker reports the reset, its expected time
@@ -483,11 +483,21 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
   that need the account at its limit, a cooldown); OpenAI itself answers
   "nothing to reset" without spending a credit while the account is not
   limited.
+- **Used before it expires.** A banked reset still unused one minute before
+  its expiry is used automatically, on any account that has one
+  (`banked-auto-use`, on; `cliproxy-usage disable banked-auto-use` stops it).
+  Only a reset that expires then is used, never one that lasts longer; the
+  provider is asked again first. Errors are retried every 15 seconds until the
+  expiry; a refusal is final (OpenAI and some Claude grants need the account at
+  its limit). Scheduled usage polls pause for the last four minutes so a slow
+  one cannot be in the way. It cannot work while the controller is off, the
+  proxy is down or a `CLIPROXY_DEFER_UNITS` unit runs.
 - **Safety.** One request id per attempt, reused for ten minutes, so retrying
   a lost answer cannot spend a second reset; after a reset the proxy's
   routing cooldown for the account is cleared and fresh usage is read.
 - **Reminders** (Home Assistant): an account got a banked reset; an unused one
-  expires within two days. Home Assistant cannot use them.
+  expires within two days; an expiring one was used automatically or could not
+  be. Home Assistant cannot use them.
 - `cliproxy-usage banked` lists them; `cliproxy-usage banked use ACCOUNT`
   uses one (asks first; `--yes` skips the question).
 
@@ -600,6 +610,7 @@ All live in one policy file, `~/.config/cliproxy-usage/policy.json`
 | `anti-flapping` | on | Switch preferred account only on a `margin_pct` (25) % better score and at most every `min_interval_minutes` (60). |
 | `reset-overrides` | **off** | Entries "account X actually resets at T" (five_hour or weekly) replace the reported reset time while T is in the future and earlier than reported. |
 | `reset-watch` | **off** | Check public trackers for early resets announced on X; `spend_reserve` (on) pauses account limits while one is pending. See "Reset watch". |
+| `banked-auto-use` | on | Use a banked reset one minute before it would expire unused. See "Banked resets". CLI and policy file only. |
 
 Window limits are **off** for every account by default, at 15 %.
 

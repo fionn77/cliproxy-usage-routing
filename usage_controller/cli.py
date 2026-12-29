@@ -53,6 +53,8 @@ def options_summary(policy: dict) -> list[str]:
         f"reset-overrides       {on(rules['reset_overrides']['enabled'])}  ({len(policy['overrides'])} entries)",
         f"session-hold          {on(rules['session_hold']['enabled'])}  (keep a conversation on its account until"
         f" idle {rules['session_hold']['minutes']}m; every provider)",
+        f"banked-auto-use       {on(rules['banked_auto_use']['enabled'])}  (use a banked reset one minute before it"
+        f" expires)",
         f"account limits        {limits}  (disable below this % left in 5h or week)",
     ]
 
@@ -176,10 +178,12 @@ def apply_rename_request(api: Management | None = None) -> str | None:
         return None
 
 
-def use_banked(api: Management, policy: dict, alias: str, nonce: str = "") -> dict:
+def use_banked(api: Management, policy: dict, alias: str, nonce: str = "", expires: str = "") -> dict:
     """Use one banked reset of an account (caller holds the run lock). Records
     the outcome for the page, clears the proxy's cooldown and asks for fresh
-    usage when a reset was spent. Returns {spent, code, text}."""
+    usage when a reset was spent. `expires` marks the automatic use of the
+    reset with that expiry: a clear answer settles it, an error is retried by
+    the next run. Returns {spent, code, text}."""
     now = controller.now_utc()
     name = policy_mod.resolve_account(policy, alias)
     auth_file = next((f for f in api.auth_files() if f["name"] == name), None)
@@ -189,9 +193,18 @@ def use_banked(api: Management, policy: dict, alias: str, nonce: str = "") -> di
         outcome = {"spent": False, "code": "error", "text": f"Not used: no account {alias}."}
     else:
         try:
-            outcome = banked.use(api, provider, auth_file, usage_mod.usage_request(provider, auth_file), state, now)
+            # Expiry times may shift by fractions of a second between readings.
+            expires_by = policy_mod.parse_time(expires) + timedelta(seconds=5) if expires else None
+            outcome = banked.use(api, provider, auth_file, usage_mod.usage_request(provider, auth_file), state, now,
+                                 expires_by)
         except (banked.BankedError, ManagementError) as exc:
             outcome = {"spent": False, "code": "error", "text": f"Not used: {exc}."}
+    if expires:
+        outcome["text"] = "Used automatically just before it expired: limits reset." if outcome["spent"] else \
+            outcome["text"].replace("Not used:", "Expiring reset not used:", 1)
+        outcome["auto"] = True
+        if outcome["code"] != "error":
+            state.setdefault("banked_auto", {})[name] = expires
     if outcome["spent"]:
         try:
             api.reset_cooldown(auth_file["auth_index"])
@@ -221,6 +234,22 @@ def apply_banked_request(api: Management | None = None) -> None:
         use_banked(api, policy_mod.load(), alias.strip(), nonce.strip())
     except (ManagementError, ValueError, OSError) as exc:
         print(f"warning: banked reset request not applied: {exc}", file=sys.stderr)
+
+
+def use_expiring_banked(policy: dict, api: Management | None = None) -> None:
+    """Use banked resets that expire within a minute, so they are not lost
+    (rules.banked_auto_use; caller holds the run lock). Never blocks a run."""
+    due = controller.expiring_banked(policy, controller.load_state(), controller.now_utc(),
+                                     controller.BANKED_USE_BEFORE)
+    for name, expires in due:
+        alias = policy_mod.alias_of(policy, name)
+        if not alias:
+            continue                     # no longer an account here
+        try:
+            # Short timeout: a hanging call must leave time for another try.
+            use_banked(api or Management(timeout=10), policy, alias, expires=expires)
+        except (ManagementError, ValueError, OSError) as exc:
+            print(f"warning: expiring banked reset of {alias} not used: {exc}", file=sys.stderr)
 
 
 def enable_account(api: Management, policy: dict, alias: str, nonce: str = "") -> dict:
@@ -396,6 +425,7 @@ def run_cycle(args, policy, source):
             apply_switch_requests()
             name_new_accounts()
             latest, latest_source = load_policy("run")
+            use_expiring_banked(latest)
             report = controller.cycle(latest, dry_run=False, cached_only=observations is None,
                                       observations=observations, poll_state=poll_state)
             status_page.write(status_page.build(report, latest, latest_source))
@@ -421,7 +451,9 @@ def run_cycle(args, policy, source):
             print(f"reset watch: {provider}: {len(keys)} new post(s)")
         reset_now = any(key.startswith("reset:") for keys in found.values() for key in keys)
         state = controller.load_state()
-        if args.scheduled and not reset_now and not controller.poll_due(policy, state, now):
+        poll = reset_now or controller.poll_due(policy, state, now)
+        if args.scheduled and (not poll or controller.expiring_banked(policy, state, now,
+                                                                      controller.BANKED_HOLD_POLLS)):
             return commit()
         api = Management(timeout=policy["fetch"]["timeout_seconds"])
         manual = reset_now or policy["usage_refresh_request"] != state.get("usage_refresh_request", 0)

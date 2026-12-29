@@ -66,6 +66,9 @@ DEFAULTS = {
         # this often; idle longer, it follows the current priorities. Off:
         # the proxy's own setting is left alone. Proxy-wide (every provider).
         "session_hold": {"enabled": False, "minutes": 10},
+        # Use a banked reset by itself one minute before it would expire
+        # unused (controller.expiring_banked).
+        "banked_auto_use": {"enabled": True},
         # Early resets announced on X, read from free community trackers
         # (reset_watch.py). sources: per provider, catalog names or URLs, the
         # first is the main one; every one is checked each check_minutes
@@ -117,6 +120,7 @@ OPTIONS = {
     "reset-overrides": "reset_overrides",
     "reset-watch": "reset_watch",
     "session-hold": "session_hold",
+    "banked-auto-use": "banked_auto_use",
 }
 
 

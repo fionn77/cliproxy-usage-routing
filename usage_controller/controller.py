@@ -39,6 +39,10 @@ STATE_PATH = STATE_DIR / "state.json"
 DEFER_UNITS = tuple(os.environ.get("CLIPROXY_DEFER_UNITS", "").split())
 FIRST_BACKOFF = timedelta(minutes=5)
 LIVE_POLL_SECONDS = 60   # provider checks in live mode; the page follows request headers in between
+BANKED_USE_BEFORE = timedelta(minutes=1)   # use an expiring banked reset this long before it expires
+# No provider poll starts this close to an expiring banked reset: a slow one
+# (the service allows 150 seconds) would still be running at that minute.
+BANKED_HOLD_POLLS = timedelta(minutes=4)
 LOCAL = localtime.LOCAL
 
 
@@ -290,6 +294,22 @@ def banked_of(state: dict, name: str, now: datetime) -> dict | None:
     if not entry and not result:
         return None
     return {**(entry or {"available": 0, "usable": False}), "result": result}
+
+
+def expiring_banked(policy: dict, state: dict, now: datetime, within: timedelta) -> list[tuple[str, str]]:
+    """(auth file name, expiry) of every banked reset that expires within that
+    time and has not had its automatic use yet (`banked_auto`: name -> expiry
+    settled). Empty with the rule or the controller off. Reads the last known
+    entry however old: using it checks with the provider first."""
+    if not policy.get("enabled", True) or not policy["rules"]["banked_auto_use"]["enabled"]:
+        return []
+    settled = state.get("banked_auto") or {}
+    out = []
+    for name, entry in (state.get("banked") or {}).items():
+        at = policy_mod.parse_time(entry.get("expires"))
+        if entry.get("available") and at and now < at <= now + within and settled.get(name) != entry["expires"]:
+            out.append((name, entry["expires"]))
+    return out
 
 
 def enable_result_of(state: dict, name: str, now: datetime) -> dict | None:

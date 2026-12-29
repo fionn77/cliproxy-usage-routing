@@ -13,7 +13,8 @@ never the proxy, so a broken Home Assistant link cannot affect routing.
   retained): an account paused at its limit or used up, an account back, and
   a provider with no usable account left or usable again, and reset watch
   news (an announced, reported or banked reset; trackers down or back), and
-  an account's own banked reset (new, or expiring within two days unused), and
+  an account's own banked reset (new, expiring within two days unused, or
+  used automatically just before it expired), and
   every settings change an agent made through the MCP endpoint
   (agent_changes.py). A Home Assistant automation forwards them to the
   Companion app.
@@ -175,6 +176,8 @@ def model(status: dict) -> dict:
                 "banked": (a.get("banked") or {}).get("available", 0),
                 "banked_expires": minute((a.get("banked") or {}).get("expires") or None),
                 "banked_soon": _expires_soon(a.get("banked"), status.get("at")),
+                "banked_auto_use": bool((a.get("banked") or {}).get("auto_use")),
+                "banked_auto_result": _auto_result(a.get("banked")),
                 "provider": p["name"], "account": a["account"], "position": a.get("position"),
                 # Places in your 5-hour and weekly orders (None: automatic order).
                 "five_place": a.get("five_place"), "week_place": a.get("week_place"),
@@ -208,6 +211,13 @@ def _expires_soon(banked: dict | None, at: str | None) -> bool:
     if not banked or not banked.get("available") or not banked.get("expires") or not at:
         return False
     return datetime.fromisoformat(banked["expires"]) - datetime.fromisoformat(at) <= timedelta(days=2)
+
+
+def _auto_result(banked: dict | None) -> dict | None:
+    """The outcome of an automatic use just before expiry, while the page shows it."""
+    if not banked or not banked.get("auto") or not banked.get("result"):
+        return None
+    return {"spent": bool(banked.get("spent")), "text": banked["result"]}
 
 
 def summary(accounts: dict) -> str:
@@ -349,9 +359,24 @@ def reset_events(provider: str, now: datetime, new: dict | None, old: dict | Non
     return out
 
 
+def banked_auto_events(provider: str, name: str, a: dict, was: dict) -> list[dict]:
+    """An expiring banked reset was used automatically, or could not be."""
+    auto = a.get("banked_auto_result")
+    if not auto or auto == was.get("banked_auto_result"):
+        return []
+    tag = f"cliproxy-banked-{slug(name)}"
+    if auto["spent"]:
+        return [_event("banked_auto_used", f"{name}: expiring banked reset used", auto["text"], tag,
+                       provider=provider, account=name)]
+    return [_event("banked_auto_failed", f"{name}: expiring banked reset not used", auto["text"], tag, high=True,
+                   provider=provider, account=name)]
+
+
 def banked_events(provider: str, name: str, a: dict, was: dict, now: datetime) -> list[dict]:
     """An account got a banked reset, or one expires within two days unused."""
     tag, where = f"cliproxy-banked-{slug(name)}", "Use it on the Usage routing page when the account is at its limit."
+    if a.get("banked_auto_use"):
+        where += " Otherwise it is used automatically one minute before it expires."
     expires = f", expires {local_time(a['banked_expires'], now)}" if a.get("banked_expires") else ""
     if a.get("banked", 0) > was.get("banked", 0):
         return [_event("banked_available", f"{name}: banked reset available",
@@ -387,6 +412,10 @@ def events(before: dict, after: dict, now: datetime) -> list[dict]:
         if old is None:
             continue
         out += reset_events(provider, now, p.get("reset_watch"), old.get("reset_watch"))
+        # Before the provider checks: the reset may be what brings a provider back.
+        for name, a in p["accounts"].items():
+            if name in old["accounts"]:
+                out += banked_auto_events(provider, name, a, old["accounts"][name])
         label = provider.capitalize()
         if p["enabled"] and old["available"] and not p["available"]:
             back = local_time(p["next_back"], now)

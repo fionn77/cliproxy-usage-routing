@@ -377,9 +377,11 @@ def watch_view(w: dict | None, now: datetime) -> dict | None:
     return view
 
 
-def banked_view(entry: dict | None, now: datetime) -> dict | None:
+def banked_view(entry: dict | None, now: datetime, auto_use: bool = False) -> dict | None:
     """An account's banked resets for its card: count, expiry, whether "Use"
-    works now (else why not), and the last use's outcome (30 minutes)."""
+    works now (else why not), and the last use's outcome (30 minutes). For the
+    notifications: whether an expiring one is used by itself (`auto_use`) and
+    whether the outcome comes from that (`auto`)."""
     if not entry:
         return None
     result = entry.get("result") or {}
@@ -389,7 +391,8 @@ def banked_view(entry: dict | None, now: datetime) -> dict | None:
     return {"available": int(entry.get("available") or 0), "usable": bool(entry.get("usable")),
             "why": entry.get("why") or "", "expires": expires,
             "expires_text": _moment(expires, now) if expires else "",
-            "result": result.get("text") or "", "spent": bool(result.get("spent")), "nonce": result.get("nonce") or ""}
+            "result": result.get("text") or "", "spent": bool(result.get("spent")), "nonce": result.get("nonce") or "",
+            "auto_use": auto_use, "auto": bool(result.get("auto"))}
 
 
 def _back_at(row: dict, now: datetime) -> datetime | None:
@@ -498,7 +501,8 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                 "reasons": [scrub(r, names) for r in row["reasons"]],
                 "note": scrub(row["note"] or "", names),
                 "access": row.get("access") or "",
-                "banked": banked_view(row.get("banked"), now),
+                "banked": banked_view(row.get("banked"), now, policy["enabled"]
+                                      and policy["rules"]["banked_auto_use"]["enabled"]),
                 "enable": enable_view(row.get("enable")),
             })
         # Cards follow your order (5-hour list, then weekly) when one is saved,
