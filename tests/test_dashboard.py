@@ -120,6 +120,7 @@ class DashboardFields(unittest.TestCase):
         self.assertIsNone(f("expiring-weekly-first", "min_hours"))  # file-only setting
         self.assertEqual(f("session-hold"), "session_hold")
         self.assertEqual(f("session-hold", "minutes"), "session_hold_minutes")
+        self.assertEqual(f("banked-auto-use"), "banked_auto_use")
         self.assertIsNone(f("teleport"))
 
     def test_conversation_hold_card_shows_the_proxy_value(self):
@@ -348,7 +349,7 @@ class StatusPage(unittest.TestCase):
         self.assertIn("(unnamed account)", text)
         self.assertEqual([o["field"] for o in data["options"]],
                          ["controller", "expiring_weekly_first", "five_hour_headroom", "anti_flapping", "session_hold", "reset_overrides",
-                          "reset_watch", "reset_watch_spend_reserve"])
+                          "reset_watch", "reset_watch_spend_reserve", "banked_auto_use"])
         self.assertEqual(work["five_limit"], {"field": "limit_claude_work_five_hour",
                          "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15,
                           "pace_field": "limit_claude_work_five_hour_pace", "pace": False,

@@ -207,5 +207,5 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   second Home Assistant automation (`cliproxy_usage_undo`) from
   `setup-home-assistant.py automation`.
 - 2026-12-29: Banked resets are used automatically one minute before they
-  expire (`rules.banked_auto_use`, on by default; policy file and CLI). Relies
+  expire (`rules.banked_auto_use`, on by default; dashboard switch and CLI). Relies
   on `cliproxy-usage.timer` running at least every 15 seconds.

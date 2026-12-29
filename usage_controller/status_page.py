@@ -180,6 +180,10 @@ def options(policy: dict, proxy_hold: dict | None = None) -> list[dict]:
          "on": watch["spend_reserve"],
          "detail": f"When Codex or Claude announces a reset for everyone, your account limits pause until it "
                    f"lands (at most {watch['announcement_hours']:g} h), so the usage they hold back isn't wasted."},
+        {"field": "banked_auto_use", "label": "Use banked resets before they expire",
+         "on": rules["banked_auto_use"]["enabled"],
+         "detail": "One minute before a banked reset would expire unused, it is used automatically. "
+                   "Some only work while the account is at its limit."},
     ]
 
 

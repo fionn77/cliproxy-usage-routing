@@ -485,7 +485,8 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
   limited.
 - **Used before it expires.** A banked reset still unused one minute before
   its expiry is used automatically, on any account that has one
-  (`banked-auto-use`, on; `cliproxy-usage disable banked-auto-use` stops it).
+  (**Use banked resets before they expire** under Routing settings, on;
+  `cliproxy-usage disable banked-auto-use` does the same).
   Only a reset that expires then is used, never one that lasts longer; the
   provider is asked again first. Errors are retried every 15 seconds until the
   expiry; a refusal is final (OpenAI and some Claude grants need the account at
@@ -516,7 +517,7 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
   `limit_<alias>_weekly[_pct]` with `_pace`, `_pace_pct` and `_pace_until` per window and account (alias with `_` for `-`),
   `expiring_weekly_first`, `five_hour_headroom` and its settings,
   `anti_flapping` and its settings, `reset_overrides`, `reset_watch`,
-  `reset_watch_spend_reserve`, `reset_watch_<provider>_minutes`,
+  `reset_watch_spend_reserve`, `banked_auto_use`, `reset_watch_<provider>_minutes`,
   `reset_sources_<provider>`,
   `usage_refresh_seconds` (0/1/15/30/60/120/300; 1 is live), `first_choice_<provider>`, `weekly_choice_<provider>`,
   and the internal `usage_refresh_request`, `rename_account` and
@@ -610,7 +611,7 @@ All live in one policy file, `~/.config/cliproxy-usage/policy.json`
 | `anti-flapping` | on | Switch preferred account only on a `margin_pct` (25) % better score and at most every `min_interval_minutes` (60). |
 | `reset-overrides` | **off** | Entries "account X actually resets at T" (five_hour or weekly) replace the reported reset time while T is in the future and earlier than reported. |
 | `reset-watch` | **off** | Check public trackers for early resets announced on X; `spend_reserve` (on) pauses account limits while one is pending. See "Reset watch". |
-| `banked-auto-use` | on | Use a banked reset one minute before it would expire unused. See "Banked resets". CLI and policy file only. |
+| `banked-auto-use` | on | Use a banked reset one minute before it would expire unused. See "Banked resets". |
 
 Window limits are **off** for every account by default, at 15 %.
 

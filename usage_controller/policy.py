@@ -156,6 +156,7 @@ DASHBOARD_FIELDS = {
     "session_hold_minutes": ("rules", "session_hold", "minutes"),
     "reset_watch": ("rules", "reset_watch", "enabled"),
     "reset_watch_spend_reserve": ("rules", "reset_watch", "spend_reserve"),
+    "banked_auto_use": ("rules", "banked_auto_use", "enabled"),
     "reset_sources_claude": ("rules", "reset_watch", "sources", "claude"),
     "reset_sources_codex": ("rules", "reset_watch", "sources", "codex"),
     "reset_watch_claude_minutes": ("rules", "reset_watch", "check_minutes", "claude"),
