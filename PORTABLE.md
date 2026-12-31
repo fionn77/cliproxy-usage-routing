@@ -99,7 +99,7 @@ confirmed on a fresh install.
 | Setting | Default | Used by |
 |---|---|---|
 | `CLIPROXY_DIR` | `/srv/docker/cliproxy` | status path, path unit, plugin install |
-| `CLIPROXY_MANAGEMENT_URL` | `http://127.0.0.1:8317/v0/management` | controller |
+| `CLIPROXY_MANAGEMENT_URL` | `http://127.0.0.1:8317/v8/management` | controller |
 | `CLIPROXY_DEFER_UNITS` | none | units that restart the proxy; runs wait |
 | `CLIPROXY_TIMEZONE` | `TZ`, else the system zone, else UTC (`install.sh` prints it) | CLI, journal, notifications; the page uses the viewer's browser zone |
 | `CLIPROXY_STATUS_URL` | none | HA card link, notification tap target, discovery origin |
@@ -209,3 +209,9 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
 - 2026-12-29: Banked resets are used automatically one minute before they
   expire (`rules.banked_auto_use`, on by default; dashboard switch and CLI). Relies
   on `cliproxy-usage.timer` running at least every 15 seconds.
+- 2027-01-01: The controller uses only `/v8/management` routes
+  (`/credentials`, `/credentials/fields`, `/credentials/status`,
+  `/requests/api-call`), because CLIProxyAPI retires its built-in
+  `/v0/management` ones. A `CLIPROXY_MANAGEMENT_URL` that still ends in
+  `/v0/management` is read as v8. The plugin's own T3 hub routes stay under
+  `/v0/management/plugins/usage-routing/t3`; plugin routes are not retired.

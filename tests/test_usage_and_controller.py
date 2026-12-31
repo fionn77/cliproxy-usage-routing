@@ -311,7 +311,7 @@ class Cycle(unittest.TestCase):
         api = FakeAPI(files(), BODIES)
 
         def broken(name, value):
-            raise ManagementError("PATCH /auth-files/fields: HTTP 500")
+            raise ManagementError("PATCH /credentials/fields: HTTP 500")
         api.set_priority = broken
         report = controller.cycle(self.policy, dry_run=False, now=NOW, api=api)
         self.assertTrue(report["errors"])

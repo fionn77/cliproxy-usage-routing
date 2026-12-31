@@ -33,7 +33,7 @@ loopback, and the management key.
 
    ```sh
    CLIPROXY_DIR=/srv/docker/cliproxy            # the proxy's data directory (holds config.yaml)
-   # CLIPROXY_MANAGEMENT_URL=http://127.0.0.1:8317/v0/management
+   # CLIPROXY_MANAGEMENT_URL=http://127.0.0.1:8317/v8/management
    # CLIPROXY_DEFER_UNITS=my-updater.service    # system units that restart the proxy; runs wait for them
    # CLIPROXY_TIMEZONE=Europe/Berlin            # CLI, journal, notifications; default: TZ, else the system zone
                                                 # (the Usage routing page uses each viewer's browser zone)
@@ -91,13 +91,13 @@ CLIProxyAPI v8 has a plugin `scheduler.pick` hook. It was rejected because:
   binding outranks priority; priority decides cold bindings, requests without
   a session and post-failover rebinding; failover is automatic when a bound
   credential becomes unavailable. Priority edits through
-  `PATCH /auth-files/fields` persist in the auth file and do not invalidate
+  `PATCH /credentials/fields` persist in the auth file and do not invalidate
   bindings.
 
-So the controller only uses the Management API: `GET /auth-files`,
-`POST /api-call` (provider usage endpoints through the stored credential, as
-the dashboard's Quota page does), `PATCH /auth-files/fields` (`priority`) and,
-for account limits and confirmed access loss, `PATCH /auth-files/status` (`disabled`). The plugin
+So the controller only uses the Management API: `GET /credentials`,
+`POST /requests/api-call` (provider usage endpoints through the stored credential, as
+the dashboard's Quota page does), `PATCH /credentials/fields` (`priority`) and,
+for account limits and confirmed access loss, `PATCH /credentials/status` (`disabled`). The plugin
 only adds a page and a settings form.
 
 ## Accounts whose access has ended
@@ -106,11 +106,11 @@ While the controller is on, it disables an account when the proxy reports an
 unavailable/error credential with an explicit invalid refresh grant, or an
 existing usage check returns HTTP 401/403 with an explicit revoked refresh
 credential, deactivated account, expired subscription or denied OAuth organization
-access. Detection reuses native `auth-files` metadata and existing usage polls;
+access. Detection reuses native credential metadata and existing usage polls;
 it adds no model requests or new timer. A cancellation is detected when the
 provider reports loss of access, not in advance from billing state.
 
-Only that credential is disabled through `PATCH /auth-files/status`. Other
+Only that credential is disabled through `PATCH /credentials/status`. Other
 accounts keep routing normally. Generic 401/403, access-token expiry, missing
 usage, 429/quota limits, network failures and server errors do not trigger a
 permanent disable. The normal quota-limit recovery remains separate.
