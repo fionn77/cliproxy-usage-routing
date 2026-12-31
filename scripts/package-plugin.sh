@@ -10,6 +10,6 @@ grep -Eq "^[[:space:]]*version[[:space:]]*= \"$VERSION\"\$" "$ROOT/plugin/usage-
 ZIP="usage-routing_${VERSION}_linux_amd64.zip"
 rm -rf "$ROOT/dist"; mkdir "$ROOT/dist"
 cd "$ROOT/dist"
-zip -jqX "$ZIP" "$ROOT/build/usage-routing.so"
+python3 -m zipfile -c "$ZIP" "$ROOT/build/usage-routing.so"
 sha256sum "$ZIP" > checksums.txt
 cat checksums.txt
