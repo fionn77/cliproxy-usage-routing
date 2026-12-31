@@ -207,10 +207,10 @@ type paceView struct {
 
 // Each usage window has its own saved limit and dashboard fields.
 type limitControl struct {
-	Field     string `json:"field"`
-	PctField  string `json:"pct_field"`
-	On        bool   `json:"on"`
-	Value     int    `json:"value"`
+	Field      string `json:"field"`
+	PctField   string `json:"pct_field"`
+	On         bool   `json:"on"`
+	Value      int    `json:"value"`
 	PaceField  string `json:"pace_field"`
 	Pace       bool   `json:"pace"`
 	PacePctFld string `json:"pace_pct_field"`

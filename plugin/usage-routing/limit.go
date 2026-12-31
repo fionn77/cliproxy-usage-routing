@@ -28,7 +28,7 @@ import (
 const (
 	// The controller writes the status file every 15 seconds; an older file
 	// means it is not running, so its block no longer counts.
-	statusMaxAge = 10 * time.Minute
+	statusMaxAge  = 10 * time.Minute
 	statusRecheck = time.Second
 	// TestHeader makes the plugin answer one request as if the provider were
 	// blocked, without changing anything for other requests (live tests).
@@ -65,12 +65,12 @@ type interceptResponse struct {
 }
 
 type statusSnapshot struct {
-	at        time.Time
-	blocks    map[string]*limitBlock
+	at           time.Time
+	blocks       map[string]*limitBlock
 	pausedClaude []pausedAccount
-	claudeReady bool
-	soonest   map[string]time.Time // each provider's soonest 5-hour reset (test replies)
-	loaded    bool
+	claudeReady  bool
+	soonest      map[string]time.Time // each provider's soonest 5-hour reset (test replies)
+	loaded       bool
 }
 
 var statusCache struct {
@@ -271,7 +271,7 @@ func limitReply(provider, sourceFormat string, b *limitBlock, now time.Time) int
 				"status": "rejected", "reset": strconv.FormatInt(b.UntilUnix, 10), "representative-claim": claim,
 				"5h-status": five, "5h-reset": strconv.FormatInt(b.FiveResetUnix, 10),
 				"5h-utilization": strconv.FormatFloat(b.FiveUsed/100, 'f', 2, 64),
-				"7d-status": week, "7d-reset": strconv.FormatInt(b.WeekResetUnix, 10),
+				"7d-status":      week, "7d-reset": strconv.FormatInt(b.WeekResetUnix, 10),
 				"7d-utilization": strconv.FormatFloat(b.WeekUsed/100, 'f', 2, 64),
 				"overage-status": "rejected", "overage-disabled-reason": "org_level_disabled",
 			} {
@@ -287,11 +287,11 @@ func limitReply(provider, sourceFormat string, b *limitBlock, now time.Time) int
 		if provider == "codex" {
 			for k, v := range map[string]string{
 				"primary-used-percent": strconv.FormatFloat(b.FiveUsed, 'f', -1, 64), "primary-window-minutes": "300",
-				"primary-reset-at": strconv.FormatInt(b.FiveResetUnix, 10),
+				"primary-reset-at":            strconv.FormatInt(b.FiveResetUnix, 10),
 				"primary-reset-after-seconds": strconv.FormatInt(max(b.FiveResetUnix-now.Unix(), 0), 10),
-				"secondary-used-percent": strconv.FormatFloat(b.WeekUsed, 'f', -1, 64), "secondary-window-minutes": "10080",
-				"secondary-reset-at": strconv.FormatInt(b.WeekResetUnix, 10),
-				"secondary-reset-after-seconds": strconv.FormatInt(max(b.WeekResetUnix-now.Unix(), 0), 10),
+				"secondary-used-percent":      strconv.FormatFloat(b.WeekUsed, 'f', -1, 64), "secondary-window-minutes": "10080",
+				"secondary-reset-at":                   strconv.FormatInt(b.WeekResetUnix, 10),
+				"secondary-reset-after-seconds":        strconv.FormatInt(max(b.WeekResetUnix-now.Unix(), 0), 10),
 				"primary-over-secondary-limit-percent": "0",
 			} {
 				h[http.CanonicalHeaderKey("X-Codex-"+k)] = []string{v}

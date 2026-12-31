@@ -1,0 +1,30 @@
+name: Release
+
+# A tag vX.Y.Z on main publishes the plugin in the layout the CLIProxyAPI
+# plugin store expects: usage-routing_X.Y.Z_linux_amd64.zip and checksums.txt.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          scripts/package-plugin.sh "$version"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            "dist/usage-routing_${version}_linux_amd64.zip" dist/checksums.txt

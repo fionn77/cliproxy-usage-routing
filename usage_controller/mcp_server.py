@@ -349,8 +349,8 @@ def tool_end_early(args: dict) -> str:
         f"{', '.join(aliases)}: no temporary setting was in force."
 
 
-ACCOUNT = {"type": "string", "description": "Account alias as shown by usage_status, e.g. claude-john."}
-ACCOUNTS = {"type": "string", "description": "Account alias as shown by usage_status (e.g. claude-john), or a "
+ACCOUNT = {"type": "string", "description": "Account alias as shown by usage_status, e.g. claude-home."}
+ACCOUNTS = {"type": "string", "description": "Account alias as shown by usage_status (e.g. claude-home), or a "
                                             "provider (claude, codex) to set every account of it."}
 WINDOW = {"type": "string", "enum": ["weekly", "five_hour"], "default": "weekly",
           "description": "Usage window; weekly unless the user means the 5-hour window."}
@@ -378,7 +378,7 @@ def tools() -> list[dict]:
         {"name": "spend_freely_until", "handler": tool_spend_freely_until,
          "description": "Let an account use as much as it likes until a time, as long as it is back on even "
                         "weekly pace (within its pace points, 5 by default) when that time comes; after it, Keep to "
-                        "pace applies as set. Use for 'use claude-john as much as you like until 7'. When the user "
+                        "pace applies as set. Use for 'use claude-home as much as you like until 7'. When the user "
                         "names a provider and not an account ('use Claude freely until 7'), pass the provider "
                         "(claude): every account of it is set, so none runs free when another pauses. Set "
                         "five_hour_full when they also want the 5-hour allowance at 100% at that time ('100% at 7', "

@@ -59,7 +59,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.27.0"
+	version              = "1.28.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -224,6 +224,9 @@ func handleMethod(method string, request []byte) ([]byte, bool) {
 				"Path":        "/status",
 				"Menu":        "Usage routing",
 				"Description": "Account usage, reset times and which account new conversations start on.",
+			}, {
+				"Path":        usagePath, // no Menu: for other programs
+				"Description": "The same usage as JSON.",
 			}},
 		}), true
 	case "management.handle":
@@ -236,6 +239,9 @@ func handleMethod(method string, request []byte) ([]byte, bool) {
 				now := time.Now()
 				return recoveryReply(req.Method, path, req.Body, snapshot(statusPath, now), now), true
 			}
+		}
+		if strings.HasSuffix(req.Path, "/usage-routing"+usagePath) {
+			return usageJSON(statusPath, time.Now()), true
 		}
 		return okEnvelope(map[string]any{
 			"StatusCode": 200,

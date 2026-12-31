@@ -183,19 +183,19 @@ func TestRegisterDeclaresFieldsAndPage(t *testing.T) {
 
 func TestUseOnlyBannerAndPicker(t *testing.T) {
 	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
-	only := onlyView{Field: "only_claude", UntilField: "only_claude_until", Account: "claude-john", Mode: "time",
+	only := onlyView{Field: "only_claude", UntilField: "only_claude_until", Account: "claude-home", Mode: "time",
 		Until: "2026-10-16T07:00+00:00", UntilText: "Fri 07:00"}
 	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano), Providers: []provider{{Name: "claude", Only: only,
-		Accounts: []account{{Account: "claude-john", Enabled: true}, {Account: "claude-gmail", Stopped: true, OnlyHeld: true,
-			Reasons: []string{"use only claude-john"}}}}}})
+		Accounts: []account{{Account: "claude-home", Enabled: true}, {Account: "claude-gmail", Stopped: true, OnlyHeld: true,
+			Reasons: []string{"use only claude-home"}}}}}})
 	out := string(render(loadStatus(path, now)))
-	for _, want := range []string{"Only <b>claude-john</b> is used until", `data-field="only_claude" data-until-field="only_claude_until"`,
+	for _, want := range []string{"Only <b>claude-home</b> is used until", `data-field="only_claude" data-until-field="only_claude_until"`,
 		"Use all accounts", `data-account="claude-gmail" data-field="only_claude"`, "Paused while another account is used only"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q", want)
 		}
 	}
-	if strings.Contains(out, `<form class="only" data-account="claude-john"`) {
+	if strings.Contains(out, `<form class="only" data-account="claude-home"`) {
 		t.Fatal("the account already used only offers itself again")
 	}
 }
@@ -310,14 +310,14 @@ func TestBankedResetLineAndButton(t *testing.T) {
 		Providers: []provider{{Name: "claude", Accounts: []account{
 			{Account: "claude-gmail", Enabled: true, Banked: &bankedView{Available: 1, Usable: true,
 				Expires: "2026-10-22T16:00:00+00:00", ExpiresText: "Thu 18:00"}},
-			{Account: "claude-john", Enabled: true, Banked: &bankedView{Available: 1, Why: "usable once this account is at its limit"}},
+			{Account: "claude-home", Enabled: true, Banked: &bankedView{Available: 1, Why: "usable once this account is at its limit"}},
 			{Account: "claude-work", Enabled: true, Banked: &bankedView{Result: "Limits reset.", Spent: true, Nonce: "1700"}},
 			{Account: "claude-none", Enabled: true}}}}})
 	out := string(render(loadStatus(path, now)))
 	for _, want := range []string{
 		`1 banked reset <span class="bexp">expires <time datetime="2026-10-22T16:00:00&#43;00:00" data-f="moment">Thu 18:00</time></span>`,
 		`<button type="button" class="banked-use" data-account="claude-gmail" data-usable="true" disabled>Use</button>`,
-		`data-account="claude-john" data-usable="false" title="usable once this account is at its limit" disabled>`,
+		`data-account="claude-home" data-usable="false" title="usable once this account is at its limit" disabled>`,
 		`<span class="bwhy">usable once this account is at its limit</span>`,
 		`data-banked-nonce="1700"><span class="bresult spent">Limits reset.</span>`} {
 		if !strings.Contains(out, want) {

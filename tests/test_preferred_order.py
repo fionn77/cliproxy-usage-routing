@@ -17,9 +17,9 @@ def acct(name, five_used, five_in, week_used, week_in):
 
 def policy(mode="preferred", **plan):
     p = copy.deepcopy(policy_mod.DEFAULTS)
-    p["aliases"] = {"gmail": "gmail", "john": "john"}
-    p["first_choice"]["claude"] = "gmail,john"
-    p["weekly_choice"]["claude"] = "gmail=john"
+    p["aliases"] = {"gmail": "gmail", "home": "home"}
+    p["first_choice"]["claude"] = "gmail,home"
+    p["weekly_choice"]["claude"] = "gmail=home"
     p["order_mode"]["claude"] = mode
     p["preferred_order"].update(plan)
     return p
@@ -30,24 +30,24 @@ def flat(per_hour, seen=200):
 
 
 def accounts():
-    # Live 2026-10-20: John's week ends Thursday with 29% left, Gmail's Saturday with 23%.
-    return [acct("gmail", 0, 5 * H, 77, 81 * H), acct("john", 0, 5 * H, 71, 45 * H)]
+    # Live 2026-10-20: Home's week ends Thursday with 29% left, Gmail's Saturday with 23%.
+    return [acct("gmail", 0, 5 * H, 77, 81 * H), acct("home", 0, 5 * H, 71, 45 * H)]
 
 
 class PreferredOrder(unittest.TestCase):
     def test_light_use_moves_to_the_account_that_would_waste(self):
         d = decide("claude", accounts(), policy(), {}, NOW, flat(0.5))
-        self.assertEqual(d.preferred, "john")
+        self.assertEqual(d.preferred, "home")
         self.assertIn("would expire unused", d.reason)
         # So little use that John never gets through it: first until its week ends.
         self.assertIn("until its week ends Thu", d.reason)
 
     def test_says_when_the_rescue_account_gives_way(self):
-        # 0.8%/h: Gmail alone cannot reach John's 29% in time, so John goes
+        # 0.8%/h: Gmail alone cannot reach Home's 29% in time, so John goes
         # first until the rest of it is forecast to be used, then Gmail.
         d = decide("claude", accounts(), policy(), {}, NOW, flat(0.8))
-        self.assertEqual(d.preferred, "john")
-        self.assertRegex(d.reason, r"^until about \w{3} \d\d:00, then gmail\. Otherwise about \d+% of john's")
+        self.assertEqual(d.preferred, "home")
+        self.assertRegex(d.reason, r"^until about \w{3} \d\d:00, then gmail\. Otherwise about \d+% of home's")
 
     def test_heavy_use_keeps_your_order(self):
         # Everything gets used anyway: no reason to leave Gmail.
@@ -66,22 +66,22 @@ class PreferredOrder(unittest.TestCase):
     def test_keeps_the_rescue_account_until_under_keep_pct(self):
         p = policy(waste_pct=1000, keep_pct=0)
         self.assertEqual(decide("claude", accounts(), p, {}, NOW, flat(0.5)).preferred, "gmail")
-        self.assertEqual(decide("claude", accounts(), p, {"preferred": "john"}, NOW, flat(0.5)).preferred, "john")
+        self.assertEqual(decide("claude", accounts(), p, {"preferred": "home"}, NOW, flat(0.5)).preferred, "home")
 
     def test_waits_for_a_sooner_ending_week_before_switching(self):
-        # 2026-11-05 17:00: John's week had just reset (100% left, ends in a
+        # 2026-11-05 17:00: Home's week had just reset (100% left, ends in a
         # week); Gmail had 25% left ending in 36 h. Gmail first until its
         # reset, then John, wastes nothing; John at once wasted Gmail's 25%.
-        fresh = [acct("gmail", 0, 5 * H, 75, 36 * H), acct("john", 0, 5 * H, 0, 168 * H)]
-        d = decide("claude", fresh, policy(), {"preferred": "john"}, NOW, flat(1.1))
+        fresh = [acct("gmail", 0, 5 * H, 75, 36 * H), acct("home", 0, 5 * H, 0, 168 * H)]
+        d = decide("claude", fresh, policy(), {"preferred": "home"}, NOW, flat(1.1))
         self.assertEqual(d.preferred, "gmail")
-        self.assertIn("john first from", d.reason)
+        self.assertIn("home first from", d.reason)
 
     def test_switches_once_the_sooner_week_has_reset(self):
-        # Saturday after Gmail's reset: John's week now ends first.
-        after = [acct("gmail", 0, 5 * H, 0, 168 * H), acct("john", 0, 5 * H, 10, 132 * H)]
+        # Saturday after Gmail's reset: Home's week now ends first.
+        after = [acct("gmail", 0, 5 * H, 0, 168 * H), acct("home", 0, 5 * H, 10, 132 * H)]
         d = decide("claude", after, policy(), {"preferred": "gmail"}, NOW, flat(1.1))
-        self.assertEqual(d.preferred, "john")
+        self.assertEqual(d.preferred, "home")
         self.assertIn("until about", d.reason)
 
     def test_waiting_works_for_any_number_of_accounts_and_names(self):
@@ -103,8 +103,8 @@ class PreferredOrder(unittest.TestCase):
         self.assertEqual(decide("claude", later, p, {"preferred": "work"}, NOW, flat(1.1)).preferred, "home")
 
     def test_never_picks_an_account_low_on_its_5_hour_window(self):
-        low_john = [acct("gmail", 0, 5 * H, 77, 81 * H), acct("john", 90, 4 * H, 71, 45 * H)]
-        self.assertEqual(decide("claude", low_john, policy(), {}, NOW, flat(0.5)).preferred, "gmail")
+        low_home = [acct("gmail", 0, 5 * H, 77, 81 * H), acct("home", 90, 4 * H, 71, 45 * H)]
+        self.assertEqual(decide("claude", low_home, policy(), {}, NOW, flat(0.5)).preferred, "gmail")
 
 
 class Planner(unittest.TestCase):
@@ -128,13 +128,13 @@ class Planner(unittest.TestCase):
     def test_handback_is_the_hour_the_rescue_ends(self):
         from usage_controller.scoring import classify
         p = policy()
-        gmail, john = (classify(a, p, NOW) for a in accounts())
+        gmail, home = (classify(a, p, NOW) for a in accounts())
         f = flat(0.8)
-        back = planner.handback([gmail, john], f, 30, NOW, "john", 1)
+        back = planner.handback([gmail, home], f, 30, NOW, "home", 1)
         self.assertIsNotNone(back)
-        self.assertTrue(NOW < back < john.week_reset)
-        self.assertGreaterEqual(planner.waste([gmail, john], f, 30, NOW)["john"], 1)
-        self.assertIsNone(planner.handback([gmail, john], flat(0.1), 30, NOW, "john", 1))
+        self.assertTrue(NOW < back < home.week_reset)
+        self.assertGreaterEqual(planner.waste([gmail, home], f, 30, NOW)["home"], 1)
+        self.assertIsNone(planner.handback([gmail, home], flat(0.1), 30, NOW, "home", 1))
 
 
 class History(unittest.TestCase):

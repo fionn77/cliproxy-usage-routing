@@ -226,7 +226,7 @@ when it ends. `until` is empty (until switched off), `used-up` (until that
 account cannot serve: stopped by its own limits, a window at 100%, or off by
 hand or after access loss; then the others take over) or an ISO time. The
 controller clears the setting when it ends, so it does not come back after a
-reset. Combined with Spend freely until, "use only claude-john freely until
+reset. Combined with Spend freely until, "use only claude-home freely until
 07:00" is two settings that both end at 07:00. While the account it names is
 paused by its own limits, the others stay paused and clients get the limit
 reply below, until the time or until it is back. Switching the controller off
@@ -661,7 +661,7 @@ cliproxy-usage only claude-work until 07:00       # pause the other Claude accou
 cliproxy-usage only claude-work until used-up     # ... until this one cannot serve
 cliproxy-usage only off claude
 cliproxy-usage mcp                 # MCP endpoint for agents (the service runs this)
-cliproxy-usage rename claude-gmail claude-home
+cliproxy-usage rename claude-gmail claude-personal
 cliproxy-usage policy              # effective policy
 ```
 
@@ -669,13 +669,13 @@ cliproxy-usage policy              # effective policy
 
 `cliproxy-usage mcp` serves an [MCP](https://modelcontextprotocol.io) endpoint
 (Streamable HTTP with JSON responses, stdlib only), so an agent can be asked in
-plain words: "use claude-john as much as you like until 7", "use only
+plain words: "use claude-home as much as you like until 7", "use only
 codex-gmail until it is used up", "how much has claude-gmail got left?". Its
 tools are fixed: `usage_status` (read-only), `spend_freely_until`, `use_only`,
 `use_all_accounts`, `end_early`, `keep_to_pace` and `stop_below`. They write exactly what
 the page and CLI write (`usage_controller/settings.py`), wait for the
 controller's next run and report the result, including how much of the week
-a spend-until leaves to use. "Use claude-john freely until 7, 100% at 7" sets
+a spend-until leaves to use. "Use claude-home freely until 7, 100% at 7" sets
 `spend_freely_until` with `five_hour_full`: weekly pace and a full 5-hour
 allowance at 07:00 in one call. The setting tools also take a provider (`claude`,
 `codex`) for every account of it, so "use Claude freely until 7" leaves no

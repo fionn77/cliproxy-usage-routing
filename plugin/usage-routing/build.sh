@@ -11,7 +11,7 @@ ROOT=$(cd "$SRC/../.." && pwd)
 OUT="$ROOT/build"
 IMAGE=golang:1.24-bookworm
 mkdir -p "$OUT"
-docker run --rm --pull=never --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOFLAGS=-mod=mod \
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOFLAGS=-mod=mod \
     -v "$SRC:/src:ro" -v "$OUT:/out" -w /src "$IMAGE" \
     sh -c 'go vet . && go test . && go build -buildmode=c-shared -trimpath -o /out/usage-routing.so .'
 rm -f "$OUT/usage-routing.h"

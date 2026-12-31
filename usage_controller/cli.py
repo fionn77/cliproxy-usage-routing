@@ -754,15 +754,15 @@ def build_parser():
                                                "its subscription, e.g. `enable-account claude-gmail`; "
                                                "checks access at once and turns it off again if still refused")
     p.add_argument("account")
-    p = sub.add_parser("disable-account", help="turn an account off by hand, e.g. `disable-account claude-john`; "
+    p = sub.add_parser("disable-account", help="turn an account off by hand, e.g. `disable-account claude-home`; "
                                                 "it stays off until `enable-account` (limits never turn it back on)")
     p.add_argument("account")
     sub.add_parser("reset-priorities", help="set every managed account back to priority 0 (plain round-robin)")
     p = sub.add_parser("rename", help="rename an account everywhere, e.g. `rename codex-outlook codex-free`")
     p.add_argument("old")
     p.add_argument("new")
-    p = sub.add_parser("only", help="use only one account of its provider: `only claude-john`, "
-                       "`only claude-john until 07:00`, `only claude-john until used-up`; `only off [claude]` ends it")
+    p = sub.add_parser("only", help="use only one account of its provider: `only claude-home`, "
+                       "`only claude-home until 07:00`, `only claude-home until used-up`; `only off [claude]` ends it")
     p.add_argument("account")
     p.add_argument("setting", nargs="*")
     p = sub.add_parser("mcp", help="serve the MCP endpoint for agents (loopback; CLIPROXY_MCP_HOST/PORT, default 127.0.0.1:8318)")

@@ -3,13 +3,15 @@
 
 Reads the installation's settings from ~/.config/cliproxy-usage/env (or
 $CLIPROXY_USAGE_ENV): KEY=value lines, which never override the environment.
-A command that needs a secret and does not have it re-runs itself under
-`agent-secret exec` when that tool is installed, so the value never appears in
-arguments, output or files. Without agent-secret, provide the secret in the
-environment (for example a systemd EnvironmentFile readable only by you).
+A command that needs a secret and does not have it reads the file named by
+CLIPROXY_MANAGEMENT_KEY_FILE or CLIPROXY_MQTT_PASSWORD_FILE, which only its
+owner may read. Without such a setting it re-runs itself under
+`agent-secret exec` when that tool is installed. The value never appears in
+arguments or output.
 """
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -34,6 +36,21 @@ def load_settings() -> None:
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
+def from_file(var: str) -> None:
+    """Fill var from the file named by VAR_FILE, if that is set."""
+    name = os.environ.get(var + "_FILE")
+    if not name or os.environ.get(var):
+        return
+    path = Path(name).expanduser()
+    try:
+        with path.open() as handle:
+            if stat.S_IMODE(os.fstat(handle.fileno()).st_mode) & 0o077:
+                sys.exit(f"{var}_FILE: {path} must be readable only by you: chmod 600 {path}")
+            os.environ[var] = handle.read().strip()
+    except OSError as exc:
+        sys.exit(f"{var}_FILE: cannot read {path}: {exc.strerror}")
+
+
 def needed(args) -> str | None:
     if not args:
         return None
@@ -48,6 +65,9 @@ def needed(args) -> str | None:
 if __name__ == "__main__":
     load_settings()
     args = sys.argv[1:]
+    if needed(args):
+        for name in ("CLIPROXY_MANAGEMENT_KEY", "CLIPROXY_MQTT_PASSWORD") if args[0] == "ha-listen" else (needed(args),):
+            from_file(name)
     var = needed(args)
     tool = shutil.which("agent-secret") or shutil.which("agent-secret", path=str(Path.home() / ".local/bin"))
     if var and not os.environ.get(var) and tool:

@@ -11,7 +11,7 @@ var limitNow = time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC)
 
 func blockedStatus(t *testing.T, at time.Time, block *limitBlock) string {
 	return writeStatus(t, status{At: at.Format(time.RFC3339Nano), Providers: []provider{
-		{Name: "claude", LimitBlock: block, Accounts: []account{{Account: "claude-john", Stopped: true,
+		{Name: "claude", LimitBlock: block, Accounts: []account{{Account: "claude-home", Stopped: true,
 			FiveISO: limitNow.Add(2 * time.Hour).Format(time.RFC3339)}}},
 		{Name: "codex", Accounts: []account{{Account: "codex-gmail", Enabled: true,
 			FiveISO: limitNow.Add(3 * time.Hour).Format(time.RFC3339)}}}}})
