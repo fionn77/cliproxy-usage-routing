@@ -21,7 +21,7 @@ confirmed on a fresh install.
 
 ## 2. System packages
 
-- `python3` 3.10+ (stdlib only for the controller).
+- `python3` 3.11+ (stdlib only for the controller).
 - Optional Home Assistant widget image: Pillow (`python3-pil`) and DejaVu
   fonts (`fonts-dejavu-core`, paths in `home_assistant.py`). Without them the
   image entity is left out and everything else works.

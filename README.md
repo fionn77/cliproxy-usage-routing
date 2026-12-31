@@ -31,7 +31,7 @@ There are two parts, and you need both:
 
 ## Requirements
 
-- Linux on x86-64 with systemd and Python 3.10 or newer
+- Linux on x86-64 with systemd and Python 3.11 or newer
 - CLIProxyAPI v8 in Docker, using its official image, and its management key
 
 It has been tested on Ubuntu 24.04 with CLIProxyAPI v8.1.38 and v8.1.44. Other

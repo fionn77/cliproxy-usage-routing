@@ -554,7 +554,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                           "choices": [r["account"] for r in rows if r["account"] in policy["aliases"]]})
     return {
         "at": report["at"],
-        "updated": (f"{datetime.fromisoformat(report["usage_checked_at"]).astimezone(LOCAL):%a %d %b %H:%M:%S}"
+        "updated": (f"{datetime.fromisoformat(report['usage_checked_at']).astimezone(LOCAL):%a %d %b %H:%M:%S}"
                     if report.get("usage_checked_at") else "not yet"),
         "usage_checked_at": report.get("usage_checked_at") or report["at"],
         "usage_refresh_request": report.get("usage_refresh_request", 0),
