@@ -545,7 +545,7 @@ def listen() -> int:
     host = os.environ.get("CLIPROXY_MQTT_HOST")
     password = os.environ.get("CLIPROXY_MQTT_PASSWORD")
     if not host or not password:
-        print("CLIPROXY_MQTT_HOST and CLIPROXY_MQTT_PASSWORD are needed (see README, Home Assistant)",
+        print("CLIPROXY_MQTT_HOST and CLIPROXY_MQTT_PASSWORD are needed (see docs/REFERENCE.md, Home Assistant)",
               file=sys.stderr)
         return 2
     port = int(os.environ.get("CLIPROXY_MQTT_PORT", "1883"))
@@ -579,12 +579,12 @@ def listen() -> int:
 def main(test_event: bool = False) -> int:
     host = os.environ.get("CLIPROXY_MQTT_HOST")
     if not host:
-        print("CLIPROXY_MQTT_HOST is not set (the Home Assistant MQTT broker; see README)", file=sys.stderr)
+        print("CLIPROXY_MQTT_HOST is not set (the Home Assistant MQTT broker; see docs/REFERENCE.md)", file=sys.stderr)
         return 2
     client = Client(host, int(os.environ.get("CLIPROXY_MQTT_PORT", "1883")))
     credentials = (os.environ.get("CLIPROXY_MQTT_USER", "cliproxy-usage"), os.environ.get("CLIPROXY_MQTT_PASSWORD"))
     if not credentials[1]:
-        print("CLIPROXY_MQTT_PASSWORD is not set (see README, Home Assistant)", file=sys.stderr)
+        print("CLIPROXY_MQTT_PASSWORD is not set (see docs/REFERENCE.md, Home Assistant)", file=sys.stderr)
         return 2
     now = controller.now_utc()
     if test_event:

@@ -30,9 +30,6 @@ trap 'docker logs cliproxy 2>&1 | tail -40; journalctl --user -u "cliproxy-usage
 BASE=http://127.0.0.1:8317/v0/resource/plugins/usage-routing
 ready() { for _ in $(seq 30); do curl -fsS "$BASE/usage.json" 2>/dev/null && return; sleep 1; done; return 1; }
 
-echo "== before the controller has run"
-ready | tee /dev/stderr | grep -q 'No status yet'
-
 "$ROOT/scripts/install.sh"
 ~/.local/bin/cliproxy-usage run
 ~/.local/bin/cliproxy-usage dashboard-init

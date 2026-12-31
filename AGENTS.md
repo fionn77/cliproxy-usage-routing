@@ -3,7 +3,8 @@
 Usage-aware account priorities and limits for CLIProxyAPI: a controller
 (`usage_controller/`), a dashboard plugin (`plugin/usage-routing/`, which also answers
 requests with a provider-style 429 while limits stop every account)
-and an optional Home Assistant mirror. Read README.md first.
+and an optional Home Assistant mirror. Read README.md first, then
+docs/REFERENCE.md for the part you change.
 
 ## Ground rules
 

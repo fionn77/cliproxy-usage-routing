@@ -26,8 +26,8 @@ confirmed on a fresh install.
   fonts (`fonts-dejavu-core`, paths in `widget_image.py`).
 - Optional `scripts/setup-home-assistant.py`: `python3-requests`,
   `python3-websocket`.
-- Plugin build: Docker with the `golang:1.24-bookworm` image (pulled once;
-  `build.sh` runs with `--pull=never`). The plugin targets the proxy image's
+- Plugin build: Docker with the `golang:1.24-bookworm` image (
+  `build.sh` pulls it when missing). The plugin targets the proxy image's
   glibc (Debian bookworm, linux/amd64).
 
 ## 3. Proxy-side changes
@@ -74,8 +74,9 @@ confirmed on a fresh install.
   values in `~/.secrets/NAME`, mode 0600), `bin/cliproxy-usage` injects them
   from `cliproxy/management-key` and `cliproxy/mqtt-password` (override with
   `CLIPROXY_MANAGEMENT_KEY_SECRET` / `CLIPROXY_MQTT_PASSWORD_SECRET`).
-- Without it: a systemd drop-in with `EnvironmentFile=` pointing at a file
-  readable only by the owner (unverified).
+- Without it: `CLIPROXY_MANAGEMENT_KEY_FILE` and `CLIPROXY_MQTT_PASSWORD_FILE`
+  in the settings file name files that only the owner may read (refused
+  otherwise).
 - `scripts/setup-home-assistant.py` needs a temporary HA admin token in
   `HASS_TOKEN` and generates the broker password into
   `CLIPROXY_MQTT_PASSWORD_FILE` (default `~/.secrets/cliproxy/mqtt-password`).
@@ -124,7 +125,10 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   live checks (5-minute spacing).
 - The status page is unauthenticated (proxy behaviour); it shows aliases and
   numbers only.
-- No packaged release; installation from a checkout only.
+- The plugin is released for the plugin store; the controller is installed from
+  a checkout only.
+- The plugin reads `/CLIProxyAPI/usage-status/status.json`, so the proxy must
+  run in its official container.
 - Pillow, font paths and the HA setup script's dependencies are not checked
   by `install.sh`.
 
@@ -215,3 +219,9 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   `/v0/management` ones. A `CLIPROXY_MANAGEMENT_URL` that still ends in
   `/v0/management` is read as v8. The plugin's own T3 hub routes stay under
   `/v0/management/plugins/usage-routing/t3`; plugin routes are not retired.
+- 2027-01-01: Public release preparation (plugin 1.28.0). The settings file is
+  now read before the modules, so `CLIPROXY_DIR` and the other values in it
+  apply everywhere (before, only environment variables did for some). Key files
+  (section 6), `usage.json` beside the page, release packaging
+  (`scripts/package-plugin.sh`, `.github/workflows/`) and a clean-machine test
+  (`scripts/test-fresh-install.sh`, CI only).

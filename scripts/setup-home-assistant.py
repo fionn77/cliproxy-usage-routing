@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-time Home Assistant side of the usage mirror (see README).
+"""One-time Home Assistant side of the usage mirror (see docs/REFERENCE.md).
 
 Needs a Home Assistant administrator token in the HASS_TOKEN environment
 variable for the run only (inject it with a secret manager rather than typing
