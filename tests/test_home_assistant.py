@@ -5,6 +5,7 @@ import struct
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from usage_controller import home_assistant as ha, mqtt
 
@@ -181,7 +182,8 @@ class Model(unittest.TestCase):
         self.assertEqual((row["five_limit"], row["week_limit"], row["five_even"], row["five_pace_state"], row["position"]),
                          (10, None, 79.9, "ahead", 2))
 
-    def test_discovery_names_and_expiry(self):
+    @mock.patch.object(ha, "can_draw", return_value=True)
+    def test_discovery_names_and_expiry(self, _):
         configs = ha.discovery(ha.model(base()))
         c = configs["homeassistant/sensor/cliproxy_claude_work/five_left/config"]
         self.assertEqual((c["name"], c["device"]["name"], c["unit_of_measurement"]), ("5h left", "CLIProxy claude-work", "%"))
@@ -298,6 +300,18 @@ class FakeClient:
 
 
 class Publishing(unittest.TestCase):
+    def test_without_pillow_everything_but_the_image_is_sent(self):
+        with mock.patch.object(ha, "can_draw", return_value=False):
+            client = FakeClient()
+            state = ha.run(base(), {}, NOW, client, ("u", "p"))
+            topics = [t for t, *_ in client.published]
+            self.assertIn("cliproxy/usage/account/claude_work", topics)
+            self.assertFalse([t for t in topics if "/image/" in t or t == ha.IMAGE_TOPIC])
+            client = FakeClient()
+            ha.run(base(), state, NOW + timedelta(seconds=15), client, ("u", "p"))
+            self.assertEqual((client.connects, client.published), (0, []))
+
+    @unittest.skipUnless(ha.can_draw(), "the widget image needs Pillow and the DejaVu fonts")
     def test_first_run_sends_everything_without_events_then_only_changes(self):
         client = FakeClient()
         state = ha.run(base(), {}, NOW, client, ("u", "p"))

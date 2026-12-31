@@ -23,7 +23,8 @@ confirmed on a fresh install.
 
 - `python3` 3.10+ (stdlib only for the controller).
 - Optional Home Assistant widget image: Pillow (`python3-pil`) and DejaVu
-  fonts (`fonts-dejavu-core`, paths in `widget_image.py`).
+  fonts (`fonts-dejavu-core`, paths in `home_assistant.py`). Without them the
+  image entity is left out and everything else works.
 - Optional `scripts/setup-home-assistant.py`: `python3-requests`,
   `python3-websocket`.
 - Plugin build: Docker with the `golang:1.24-bookworm` image

@@ -14,6 +14,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 mkdir -p "$CLIPROXY_DIR"/{plugins,usage-status,auths} ~/.config/cliproxy-usage
 KEY=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
 cat > "$CLIPROXY_DIR/config.yaml" <<YAML
+port: 8317
 plugins:
   enabled: true
 YAML

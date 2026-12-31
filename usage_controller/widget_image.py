@@ -13,11 +13,10 @@ from datetime import datetime
 from PIL import Image, ImageDraw, ImageFont
 
 from . import status_page
+from .home_assistant import BOLD, FONT
 
 S = 2                       # pixel density (a 360dp widget gets 720 px)
 WIDTH = 360
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 INK, MUTED, LINE = (240, 239, 236), (170, 168, 159), (255, 255, 255, 26)
 BG, CARD, TRACK = (28, 28, 28, 255), (34, 34, 33, 255), (44, 44, 42)
 BLUE, CLAUDE, CRITICAL = (57, 135, 229), (217, 119, 87), (208, 59, 59)
@@ -25,7 +24,7 @@ BEHIND = (217, 67, 67, 255)     # over-pace stripes, as on the Usage routing pag
 
 
 def font(size: float, bold: bool = False):
-    return ImageFont.truetype(BOLD if bold else FONT, int(size * S))
+    return ImageFont.truetype(str(BOLD if bold else FONT), int(size * S))
 
 
 def clock(iso: str | None, now: datetime) -> str:

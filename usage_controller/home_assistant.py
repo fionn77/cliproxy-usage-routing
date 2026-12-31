@@ -25,6 +25,7 @@ and the last snapshot events are compared with; it holds no credentials.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -290,8 +291,20 @@ def discovery(providers: dict) -> dict:
     return out
 
 
+# The widget image's fonts (Debian and Ubuntu: fonts-dejavu-core).
+FONT = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+BOLD = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+
+
+def can_draw() -> bool:
+    """Whether the optional widget image can be drawn: Pillow and its fonts are there."""
+    return importlib.util.find_spec("PIL") is not None and FONT.is_file() and BOLD.is_file()
+
+
 def image_discovery() -> dict:
     """`image.cliproxy_usage_cards`: the cards as a PNG for the Android Picture widget."""
+    if not can_draw():
+        return {}
     return {f"{DISCOVERY}/image/cliproxy_usage/cards/config": {
         "name": "Cards", "unique_id": "cliproxy_usage_cards", "image_topic": IMAGE_TOPIC,
         "content_type": "image/png", "origin": ORIGIN,
@@ -496,7 +509,7 @@ def run(status: dict, state: dict, now: datetime, client: Client | None, credent
     notes = notes + agent_events(agent or [])
     image_digest, image_wanted = image_due(snapshot, state, now)
     png = None
-    if image_wanted:
+    if image_wanted and can_draw():
         from . import widget_image  # Pillow only when an image is due
         png = widget_image.render(snapshot, now)
     if messages or notes or png:
