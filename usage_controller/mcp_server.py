@@ -399,7 +399,7 @@ def tools() -> list[dict]:
          "description": "Use only this account for its provider: its other accounts are paused and resumed when "
                         f"this ends. until: empty (until switched off), 'used-up' (until this account is used up "
                         f"or stopped by its own limits, then the others take over), or a time (HH:MM in {zone}, "
-                        "or ISO). Combine with spend_freely_until for 'use only john freely until 7'." + EXACT_TIME,
+                        "or ISO). Combine with spend_freely_until for 'use only work freely until 7'." + EXACT_TIME,
          "inputSchema": {"type": "object", "required": ["account"], "additionalProperties": False,
                          "properties": {"account": ACCOUNT,
                                         "until": {"type": "string", "description": "'', 'used-up', HH:MM or ISO time."}}}},
@@ -493,7 +493,7 @@ def _asked(policy: dict, args: dict) -> bool:
     if not usage:
         raise settings.Refused("The user's words do not ask for a usage change, so nothing was changed. Only "
                                "change or continue usage settings when the user's latest message says so (for "
-                               "example 'continue the usage plan', 'use john freely until 7'); ask the user.")
+                               "example 'continue the usage plan', 'use work freely until 7'); ask the user.")
     return extend
 
 

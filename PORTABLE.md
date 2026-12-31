@@ -26,8 +26,8 @@ confirmed on a fresh install.
   fonts (`fonts-dejavu-core`, paths in `widget_image.py`).
 - Optional `scripts/setup-home-assistant.py`: `python3-requests`,
   `python3-websocket`.
-- Plugin build: Docker with the `golang:1.24-bookworm` image (
-  `build.sh` pulls it when missing). The plugin targets the proxy image's
+- Plugin build: Docker with the `golang:1.24-bookworm` image
+  (`build.sh` pulls it when missing). The plugin targets the proxy image's
   glibc (Debian bookworm, linux/amd64).
 
 ## 3. Proxy-side changes

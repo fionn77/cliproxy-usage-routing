@@ -39,11 +39,11 @@ class PreferredOrder(unittest.TestCase):
         d = decide("claude", accounts(), policy(), {}, NOW, flat(0.5))
         self.assertEqual(d.preferred, "home")
         self.assertIn("would expire unused", d.reason)
-        # So little use that John never gets through it: first until its week ends.
+        # So little use that Home never gets through it: first until its week ends.
         self.assertIn("until its week ends Thu", d.reason)
 
     def test_says_when_the_rescue_account_gives_way(self):
-        # 0.8%/h: Gmail alone cannot reach Home's 29% in time, so John goes
+        # 0.8%/h: Gmail alone cannot reach Home's 29% in time, so Home goes
         # first until the rest of it is forecast to be used, then Gmail.
         d = decide("claude", accounts(), policy(), {}, NOW, flat(0.8))
         self.assertEqual(d.preferred, "home")
@@ -71,7 +71,7 @@ class PreferredOrder(unittest.TestCase):
     def test_waits_for_a_sooner_ending_week_before_switching(self):
         # 2026-11-05 17:00: Home's week had just reset (100% left, ends in a
         # week); Gmail had 25% left ending in 36 h. Gmail first until its
-        # reset, then John, wastes nothing; John at once wasted Gmail's 25%.
+        # reset, then Home, wastes nothing; Home at once wasted Gmail's 25%.
         fresh = [acct("gmail", 0, 5 * H, 75, 36 * H), acct("home", 0, 5 * H, 0, 168 * H)]
         d = decide("claude", fresh, policy(), {"preferred": "home"}, NOW, flat(1.1))
         self.assertEqual(d.preferred, "gmail")
