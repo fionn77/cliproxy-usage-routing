@@ -398,5 +398,12 @@ class StatusPage(unittest.TestCase):
         self.assertEqual([p.name for p in target.parent.iterdir()], ["status.json"])
 
 
+class Isolation(unittest.TestCase):
+    def test_tests_never_touch_the_running_controller(self):
+        """install.sh runs these beside a live one: its state says which accounts it paused."""
+        for path in (controller.STATE_DIR, controller.STATE_PATH, status_page.STATUS_PATH, policy_mod.policy_path()):
+            self.assertIn("cliproxy-usage-tests-", str(path))
+
+
 if __name__ == "__main__":
     unittest.main()
