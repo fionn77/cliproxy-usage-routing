@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from . import controller
 from . import localtime
 from . import policy as policy_mod
-from . import banked, health, naming, reset_watch, settings, start_windows, status_page
+from . import banked, health, history, naming, reset_watch, settings, start_windows, status_page
 from .settings import until_value
 from . import usage as usage_mod
 from .mgmt import Management, ManagementError
@@ -53,8 +53,8 @@ def options_summary(policy: dict) -> list[str]:
         f"reset-overrides       {on(rules['reset_overrides']['enabled'])}  ({len(policy['overrides'])} entries)",
         f"session-hold          {on(rules['session_hold']['enabled'])}  (keep a conversation on its account until"
         f" idle {rules['session_hold']['minutes']}m; every provider)",
-        f"banked-auto-use       {on(rules['banked_auto_use']['enabled'])}  (use a banked reset one minute before it"
-        f" expires)",
+        f"banked-auto-use       {on(rules['banked_auto_use']['enabled'])}  (use a banked reset when an account runs out"
+        f" and won't again before it expires, else one minute before)",
         f"start-windows         {on(rules['start_windows']['enabled'])}  (start 5-hour windows with a tiny message, "
         + (f"every day at {rules['start_windows']['time']})" if rules["start_windows"]["when"] == "daily"
            else "whenever none is running)"),
@@ -181,12 +181,15 @@ def apply_rename_request(api: Management | None = None) -> str | None:
         return None
 
 
-def use_banked(api: Management, policy: dict, alias: str, nonce: str = "", expires: str = "") -> dict:
+def use_banked(api: Management, policy: dict, alias: str, nonce: str = "", expires: str = "",
+               used_up: str = "") -> dict:
     """Use one banked reset of an account (caller holds the run lock). Records
     the outcome for the page, clears the proxy's cooldown and asks for fresh
     usage when a reset was spent. `expires` marks the automatic use of the
     reset with that expiry: a clear answer settles it, an error is retried by
-    the next run. Returns {spent, code, text}."""
+    the next run. With `used_up` (the window that ran out) it is used early:
+    a refusal is only noted for a later try, so the use before expiry remains.
+    Returns {spent, code, text}."""
     now = controller.now_utc()
     name = policy_mod.resolve_account(policy, alias)
     auth_file = next((f for f in api.auth_files() if f["name"] == name), None)
@@ -199,10 +202,21 @@ def use_banked(api: Management, policy: dict, alias: str, nonce: str = "", expir
             # Expiry times may shift by fractions of a second between readings.
             expires_by = policy_mod.parse_time(expires) + timedelta(seconds=5) if expires else None
             outcome = banked.use(api, provider, auth_file, usage_mod.usage_request(provider, auth_file), state, now,
-                                 expires_by)
+                                 expires_by, used_up)
         except (banked.BankedError, ManagementError) as exc:
             outcome = {"spent": False, "code": "error", "text": f"Not used: {exc}."}
-    if expires:
+    if used_up:
+        outcome["auto"] = True
+        if outcome["spent"]:
+            what = "week" if used_up == "weekly" else "5-hour window"
+            outcome["text"] = f"Used automatically, as the {what} was used up: limits reset."
+        else:
+            wait = timedelta(minutes=2) if outcome["code"] == "error" else timedelta(hours=6)
+            state.setdefault("banked_early", {})[name] = (now + wait).isoformat()
+            controller.save_state(state)
+            print(f"banked reset {alias}: {outcome['text']}")
+            return outcome
+    elif expires:
         outcome["text"] = "Used automatically just before it expired: limits reset." if outcome["spent"] else \
             outcome["text"].replace("Not used:", "Expiring reset not used:", 1)
         outcome["auto"] = True
@@ -240,19 +254,23 @@ def apply_banked_request(api: Management | None = None) -> None:
 
 
 def use_expiring_banked(policy: dict, api: Management | None = None) -> None:
-    """Use banked resets that expire within a minute, so they are not lost
+    """Use banked resets that expire within a minute, so they are not lost, and
+    those of accounts that ran out and won't again before the expiry
     (rules.banked_auto_use; caller holds the run lock). Never blocks a run."""
-    due = controller.expiring_banked(policy, controller.load_state(), controller.now_utc(),
-                                     controller.BANKED_USE_BEFORE)
-    for name, expires in due:
+    state, now = controller.load_state(), controller.now_utc()
+    due = [(name, expires, "") for name, expires in
+           controller.expiring_banked(policy, state, now, controller.BANKED_USE_BEFORE)]
+    expiring = {name for name, *_ in due}
+    due += [item for item in controller.used_up_banked(policy, state, history.load(), now) if item[0] not in expiring]
+    for name, expires, used_up in due:
         alias = policy_mod.alias_of(policy, name)
         if not alias:
             continue                     # no longer an account here
         try:
             # Short timeout: a hanging call must leave time for another try.
-            use_banked(api or Management(timeout=10), policy, alias, expires=expires)
+            use_banked(api or Management(timeout=10), policy, alias, expires=expires, used_up=used_up)
         except (ManagementError, ValueError, OSError) as exc:
-            print(f"warning: expiring banked reset of {alias} not used: {exc}", file=sys.stderr)
+            print(f"warning: banked reset of {alias} not used: {exc}", file=sys.stderr)
 
 
 def enable_account(api: Management, policy: dict, alias: str, nonce: str = "") -> dict:

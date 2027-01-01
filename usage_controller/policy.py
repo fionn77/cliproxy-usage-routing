@@ -66,8 +66,9 @@ DEFAULTS = {
         # this often; idle longer, it follows the current priorities. Off:
         # the proxy's own setting is left alone. Proxy-wide (every provider).
         "session_hold": {"enabled": False, "minutes": 10},
-        # Use a banked reset by itself one minute before it would expire
-        # unused (controller.expiring_banked).
+        # Use a banked reset by itself: when its account ran out and is unlikely
+        # to again before the reset expires (controller.used_up_banked), else
+        # one minute before it would expire unused (controller.expiring_banked).
         "banked_auto_use": {"enabled": True},
         # Start each account's 5-hour window with a tiny message
         # (start_windows.py). when: "idle" (whenever none is running) or

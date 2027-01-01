@@ -11,6 +11,10 @@ File: ~/.local/state/cliproxy-usage/history.json, next to state.json. It holds
 auth file names as keys, like state.json, and never tokens or keys. Buckets
 older than KEEP_DAYS are dropped.
 
+Each account also keeps, per day, its own weekly use and how many hours it was
+seen and could be used, and when its 5-hour window ran out. `pace` reads them
+to say how soon it usually runs out (banked resets, controller.used_up_banked).
+
 `forecast` turns the buckets into the expected use per local hour of day,
 which the planner (planner.py) simulates forward.
 """
@@ -28,6 +32,7 @@ from . import localtime
 KEEP_DAYS = 28
 NEW_WINDOW_JUMP = 15           # % left rising this much means the window reset
 DEFAULT_FIVE_HOUR_COST = 11.0  # weekly % per full 5-hour window (Claude, 2026-10-20)
+USED_UP = 0.5                  # % left that counts as nothing
 MIN_COST_SAMPLE = 20.0         # weekly % used before an account's own cost counts
 
 
@@ -95,10 +100,49 @@ def record(history: dict, accounts: list, now: datetime) -> None:
             entry["week_total"] = round(entry.get("week_total", 0.0) + week, 2)
         if five:
             entry["five_total"] = round(entry.get("five_total", 0.0) + five, 2)
+        _note_pace(entry, usage, week, now)
     oldest = hour_key(now - timedelta(days=KEEP_DAYS))
     for bucket in hours.values():
         for stale in [k for k in bucket if k < oldest]:
             del bucket[stale]
+
+
+def _note_pace(entry: dict, usage, week: float, now: datetime) -> None:
+    """This account's day: [weekly % used, hours it could be used, hours seen]."""
+    days, oldest = entry.setdefault("days", {}), now - timedelta(days=KEEP_DAYS)
+    day = days.setdefault(hour_key(now)[:10], [0.0, 0, 0])
+    day[0] = round(day[0] + week, 2)
+    if entry.get("seen_hour") != hour_key(now):
+        entry["seen_hour"] = hour_key(now)
+        day[2] += 1
+        day[1] += 100 - usage.week_used > USED_UP
+    for stale in [d for d in days if d < hour_key(oldest)[:10]]:
+        del days[stale]
+    outs = [o for o in entry.get("five_out", []) if datetime.fromisoformat(o[0]) > oldest]
+    if usage.five_used is not None and 100 - usage.five_used <= USED_UP and usage.five_reset:
+        # Once per window: its reset time may shift a little between readings.
+        if not outs or abs(usage.five_reset - datetime.fromisoformat(outs[-1][1])) > timedelta(hours=1):
+            outs.append([now.isoformat(), usage.five_reset.isoformat()])
+    entry["five_out"] = outs
+
+
+@dataclass
+class Pace:
+    """How fast one account is used while it can be."""
+    hours_seen: int = 0
+    week_per_day: float = 0.0       # % of its week
+    five_outs_per_day: float = 0.0  # times its 5-hour window ran out
+
+
+def pace(history: dict, name: str, now: datetime, days: int = 14) -> Pace:
+    entry = (history.get("accounts") or {}).get(name) or {}
+    since = now - timedelta(days=days)
+    kept = [v for d, v in (entry.get("days") or {}).items() if d >= hour_key(since)[:10]]
+    used, usable, seen = (sum(v[i] for v in kept) for i in range(3))
+    if not usable:
+        return Pace(seen)
+    outs = sum(datetime.fromisoformat(at) >= since for at, _ in entry.get("five_out", []))
+    return Pace(seen, used / usable * 24, outs / usable * 24)
 
 
 @dataclass

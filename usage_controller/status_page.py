@@ -190,10 +190,10 @@ def options(policy: dict, proxy_hold: dict | None = None, start_problems: list |
          "on": watch["spend_reserve"],
          "detail": f"When Codex or Claude announces a reset for everyone, your account limits pause until it "
                    f"lands (at most {watch['announcement_hours']:g} h), so the usage they hold back isn't wasted."},
-        {"field": "banked_auto_use", "label": "Use banked resets before they expire",
+        {"field": "banked_auto_use", "label": "Use banked resets automatically",
          "on": rules["banked_auto_use"]["enabled"],
-         "detail": "One minute before a banked reset would expire unused, it is used automatically. "
-                   "Some only work while the account is at its limit."},
+         "detail": "Used when an account runs out and probably won't again before the reset expires, "
+                   "or else one minute before it expires."},
         {"field": "start_windows", "label": "Start 5-hour windows", "on": rules["start_windows"]["enabled"],
          "detail": _start_detail(rules["start_windows"]),
          "start": {"when": rules["start_windows"]["when"], "time": rules["start_windows"]["time"]},

@@ -19,6 +19,8 @@ show them and use them. It follows that page's flow:
 
 With `expires_by` (the automatic use just before expiry, cli.py) only a reset
 that expires by then is used, so one that lasts longer is never spent early.
+With `used_up` (five_hour or weekly; the automatic use when an account ran out)
+it is spent only if that window is still used up when asked again.
 
 A request id is kept for ten minutes, so retrying an attempt whose answer was
 lost cannot spend a second reset. After a reset the proxy's routing cooldown
@@ -125,6 +127,8 @@ def claude_banked(cedar, now: datetime) -> dict | None:
             BLOCKED.get(_claude_blocked(cedar, soonest) or "not_usable")
     return {"available": available, "usable": bool(usable), "why": why,
             "expires": (soonest or {}).get("ends_at"),
+            # What it clears: five_hour, seven_day. None when Anthropic doesn't say.
+            "clears": (soonest or {}).get("clears"),
             "label": str((soonest or {}).get("label") or "")[:120]}
 
 
@@ -177,14 +181,15 @@ def _answer_lost(state: dict, name: str, now: datetime) -> str | None:
 
 
 def use(api, provider: str, auth_file: dict, base_call: dict, state: dict, now: datetime,
-        expires_by: datetime | None = None) -> dict:
+        expires_by: datetime | None = None, used_up: str = "") -> dict:
     """Use one banked reset of an account. Returns {spent, code, text}.
 
     base_call is the account's usage api-call (auth index and headers);
-    expires_by limits it to a reset that expires by then."""
+    expires_by limits it to a reset that expires by then; used_up names the
+    window that must still be used up (OpenAI checks that by itself)."""
     name = auth_file["name"]
     if provider == "claude":
-        return _use_claude(api, name, base_call, state, now, expires_by)
+        return _use_claude(api, name, base_call, state, now, expires_by, used_up)
     if provider == "codex":
         return _use_codex(api, name, base_call, state, now, expires_by)
     raise BankedError(f"no banked resets for {provider}")
@@ -198,7 +203,8 @@ def _call(api, base_call: dict, method: str, url: str, body=None, extra=None) ->
     return api.api_call(call)
 
 
-def _use_claude(api, name: str, base: dict, state: dict, now: datetime, expires_by: datetime | None) -> dict:
+def _use_claude(api, name: str, base: dict, state: dict, now: datetime, expires_by: datetime | None,
+                used_up: str = "") -> dict:
     status, profile = _call(api, base, "GET", CLAUDE_API + "/api/oauth/profile")
     org = ((profile or {}).get("organization") or {}).get("uuid") if status == 200 else None
     if not isinstance(org, str) or not ORG.match(org):
@@ -207,6 +213,10 @@ def _use_claude(api, name: str, base: dict, state: dict, now: datetime, expires_
     cedar = (usage or {}).get("cedar_ember") if status == 200 else None
     if not isinstance(cedar, dict):
         raise BankedError(f"could not read the reset grants (HTTP {status})")
+    if used_up and not _answer_lost(state, name, now):
+        window = usage.get("five_hour" if used_up == "five_hour" else "seven_day") or {}
+        if not float(window.get("utilization") or 0) >= 99.5:
+            return {"spent": False, "code": "blocked", "text": "Not used: the account has usage again."}
     grant = claude_grant(cedar, now, expires_by)
     if grant is None:
         lost = _answer_lost(state, name, now)

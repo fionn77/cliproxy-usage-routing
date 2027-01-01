@@ -59,7 +59,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.30.0"
+	version              = "1.31.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -105,7 +105,7 @@ var configFields = []configField{
 	{"start_windows", "boolean", "Start each account's 5-hour window by itself, with one word to the smallest model."},
 	{"start_windows_when", "string", "When to start 5-hour windows: idle (whenever none is running) or daily (once a day at the time below)."},
 	{"start_windows_time", "string", "Time of day for daily, HH:MM in the controller's time zone."},
-	{"banked_auto_use", "boolean", "Use a banked reset automatically one minute before it would expire unused. Some only work while the account is at its limit."},
+	{"banked_auto_use", "boolean", "Use a banked reset automatically: when its account runs out and probably won't again before the reset expires, or else one minute before it expires."},
 	{"reset_watch_codex_minutes", "integer", "Reset watch: check the Codex sources every this many minutes (0-60; 0 skips Codex)."},
 	{"reset_watch_claude_minutes", "integer", "Reset watch: check the Claude sources every this many minutes (0-60; 0 skips Claude)."},
 	{"reset_sources_codex", "string", "Reset watch sources for Codex" + sourcesHelp},

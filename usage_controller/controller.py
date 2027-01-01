@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import subprocess
@@ -44,6 +45,10 @@ BANKED_USE_BEFORE = timedelta(minutes=1)   # use an expiring banked reset this l
 # No provider poll starts this close to an expiring banked reset: a slow one
 # (the service allows 150 seconds) would still be running at that minute.
 BANKED_HOLD_POLLS = timedelta(minutes=4)
+# A used-up window that resets by itself this soon is not worth a banked reset.
+# A new week begins then anyway, so a week needs a longer wait ahead than 5 hours.
+BANKED_MIN_WAIT = {"five_hour": timedelta(minutes=30), "weekly": timedelta(hours=12)}
+BANKED_MIN_HISTORY = 72   # hours an account was seen before its pace counts
 LOCAL = localtime.LOCAL
 
 
@@ -310,6 +315,56 @@ def expiring_banked(policy: dict, state: dict, now: datetime, within: timedelta)
         at = policy_mod.parse_time(entry.get("expires"))
         if entry.get("available") and at and now < at <= now + within and settled.get(name) != entry["expires"]:
             out.append((name, entry["expires"]))
+    return out
+
+
+def runs_out_again(window: str, usage: Usage, expires: datetime, pace: history_mod.Pace, now: datetime) -> bool:
+    """Whether an account that is used up now is likely to be again before
+    `expires` if it only waits for its own reset."""
+    if window == "five_hour":
+        # More likely than not, from how often that happened lately.
+        return pace.five_outs_per_day * ((expires - now) / timedelta(days=1)) >= math.log(2)
+    if expires <= usage.week_reset or not pace.week_per_day:
+        return False
+    lasts = timedelta(days=100 / pace.week_per_day)
+    monthly = usage.five_reset == usage.week_reset       # one allowance a month, reported as both windows
+    return lasts < timedelta(days=30 if monthly else 7) and usage.week_reset + lasts < expires
+
+
+def used_up_banked(policy: dict, state: dict, history: dict, now: datetime) -> list[tuple[str, str, str]]:
+    """(auth file name, expiry, window) of every banked reset to use now: its
+    account has used up its week or its 5 hours, and is unlikely to again
+    before the reset expires, so waiting would only waste it. Same switch as
+    expiring_banked, which stays the fallback. Nothing while a reset for
+    everyone is announced, for an account that is off or paused, or before
+    its pace is known."""
+    last = state.get("last_run") or {}
+    if not policy.get("enabled", True) or not policy["rules"]["banked_auto_use"]["enabled"] \
+            or not last or now - datetime.fromisoformat(last["at"]) > timedelta(minutes=15):
+        return []
+    rows = {row["name"]: row for row in last.get("accounts", [])}
+    out = []
+    for name, entry in (state.get("banked") or {}).items():
+        row, expires = rows.get(name), policy_mod.parse_time(entry.get("expires"))
+        usage = cached_usage(state, name, now, policy["fetch"]["cache_max_age_minutes"])
+        again = policy_mod.parse_time((state.get("banked_early") or {}).get(name))
+        if not row or not row.get("enabled") or not entry.get("available") or not expires or expires <= now \
+                or not usage or (again and again > now) \
+                or ((last.get("reset_watch") or {}).get(row["provider"]) or {}).get("pending"):
+            continue
+        pace = history_mod.pace(history, name, now)
+        if pace.hours_seen < BANKED_MIN_HISTORY:
+            continue
+        for window, used, reset, clears in (("weekly", usage.week_used, usage.week_reset, "seven_day"),
+                                            ("five_hour", usage.five_used, usage.five_reset, "five_hour")):
+            if used is None or 100 - used > history_mod.USED_UP or not reset or reset <= now:
+                continue
+            # The week decides when it is used up: a fresh 5-hour window is no use without it.
+            soon = reset - now <= BANKED_MIN_WAIT[window] and expires > reset
+            if (not entry.get("clears") or clears in entry["clears"]) and not soon \
+                    and not runs_out_again(window, usage, expires, pace, now):
+                out.append((name, entry["expires"], window))
+            break
     return out
 
 

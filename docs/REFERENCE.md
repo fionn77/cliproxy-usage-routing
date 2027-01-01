@@ -439,10 +439,22 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
   that need the account at its limit, a cooldown); OpenAI itself answers
   "nothing to reset" without spending a credit while the account is not
   limited.
+- **Used when an account runs out** (**Use banked resets automatically** under
+  Routing settings, on; `cliproxy-usage disable banked-auto-use` does the same).
+  Once an account's week or 5-hour window is used up (nothing left, not merely
+  paused at your limit), its reset is used at once if the account is unlikely to
+  run out again before the reset expires:
+  - *Week:* unless, at its pace of the last 14 days, the week after this one
+    would also run out before the expiry.
+  - *5 hours only:* when, going by how often that happened in the last 14 days,
+    another time before the expiry is less likely than not.
+
+  It waits when the window resets by itself soon (30 minutes, for a week 12
+  hours), while a reset for everyone is announced (Reset watch), for a grant that
+  doesn't clear that window, and until the account was seen for 72 hours. The
+  provider is asked again first. After a refusal it tries again 6 hours later.
 - **Used before it expires.** A banked reset still unused one minute before
-  its expiry is used automatically, on any account that has one
-  (**Use banked resets before they expire** under Routing settings, on;
-  `cliproxy-usage disable banked-auto-use` does the same).
+  its expiry is used then, under the same switch.
   Only a reset that expires then is used, never one that lasts longer; the
   provider is asked again first. Errors are retried every 15 seconds until the
   expiry; a refusal is final (OpenAI and some Claude grants need the account at
@@ -453,8 +465,8 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
   a lost answer cannot spend a second reset; after a reset the proxy's
   routing cooldown for the account is cleared and fresh usage is read.
 - **Reminders** (Home Assistant): an account got a banked reset; an unused one
-  expires within two days; an expiring one was used automatically or could not
-  be. Home Assistant cannot use them.
+  expires within two days; one was used automatically, or an expiring one could
+  not be. Home Assistant cannot use them.
 - `cliproxy-usage banked` lists them; `cliproxy-usage banked use ACCOUNT`
   uses one (asks first; `--yes` skips the question).
 
@@ -579,7 +591,7 @@ All live in one policy file, `~/.config/cliproxy-usage/policy.json`
 | `anti-flapping` | on | Switch preferred account only on a `margin_pct` (25) % better score and at most every `min_interval_minutes` (60). |
 | `reset-overrides` | **off** | Entries "account X actually resets at T" (five_hour or weekly) replace the reported reset time while T is in the future and earlier than reported. |
 | `reset-watch` | **off** | Check public trackers for early resets announced on X; `spend_reserve` (on) pauses account limits while one is pending. See "Reset watch". |
-| `banked-auto-use` | on | Use a banked reset one minute before it would expire unused. See "Banked resets". |
+| `banked-auto-use` | on | Use a banked reset when its account runs out and is unlikely to again before the reset expires, else one minute before it would expire unused. See "Banked resets". |
 
 Window limits are **off** for every account by default, at 15 %.
 

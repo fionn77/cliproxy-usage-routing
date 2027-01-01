@@ -379,7 +379,7 @@ def banked_auto_events(provider: str, name: str, a: dict, was: dict) -> list[dic
         return []
     tag = f"cliproxy-banked-{slug(name)}"
     if auto["spent"]:
-        return [_event("banked_auto_used", f"{name}: expiring banked reset used", auto["text"], tag,
+        return [_event("banked_auto_used", f"{name}: banked reset used", auto["text"], tag,
                        provider=provider, account=name)]
     return [_event("banked_auto_failed", f"{name}: expiring banked reset not used", auto["text"], tag, high=True,
                    provider=provider, account=name)]
@@ -389,7 +389,8 @@ def banked_events(provider: str, name: str, a: dict, was: dict, now: datetime) -
     """An account got a banked reset, or one expires within two days unused."""
     tag, where = f"cliproxy-banked-{slug(name)}", "Use it on the Usage routing page when the account is at its limit."
     if a.get("banked_auto_use"):
-        where += " Otherwise it is used automatically one minute before it expires."
+        where += (" Otherwise it is used automatically: when the account runs out and probably won't again "
+                  "before the reset expires, or one minute before it expires.")
     expires = f", expires {local_time(a['banked_expires'], now)}" if a.get("banked_expires") else ""
     if a.get("banked", 0) > was.get("banked", 0):
         return [_event("banked_available", f"{name}: banked reset available",

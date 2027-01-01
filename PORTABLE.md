@@ -234,3 +234,7 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   1.30.0): a one-word message per account through the proxy's
   `POST /credentials/verify`. The model names are in the policy file and need
   changing when a provider retires one. Checked with CLIProxyAPI 8.1.38.
+- 2027-01-01: Banked resets are also used when an account runs out and is unlikely
+  to again before they expire (plugin 1.31.0, same switch). `history.json` keeps
+  each account's use, hours seen and run-outs per day for it. The tests no longer
+  use the live state directory.

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from usage_controller import banked, cli, controller, home_assistant as ha, policy as policy_mod, status_page, usage
+from usage_controller import banked, cli, controller, history, home_assistant as ha, policy as policy_mod, status_page, usage
 from tests.fixtures import sample_policy
 
 NOW = datetime(2026, 10, 18, 11, 0, tzinfo=timezone.utc)
@@ -28,7 +28,8 @@ class Reading(unittest.TestCase):
         self.assertIn("cedar_ember=1", usage.CLAUDE_USAGE_URL)
         u = usage.parse_claude(CLAUDE_USAGE, NOW)
         self.assertEqual(u.banked, {"available": 1, "usable": True, "why": None,
-                                    "expires": "2026-10-22T16:00:00+00:00", "label": GRANT["label"]})
+                                    "expires": "2026-10-22T16:00:00+00:00", "label": GRANT["label"],
+                                    "clears": ["five_hour", "seven_day"]})
 
     def test_claude_reasons(self):
         cedar = copy.deepcopy(CEDAR)
@@ -273,6 +274,131 @@ class AutoUse(unittest.TestCase):
                     mock.patch.object(status_page, "write"):
                 cli.run_cycle(args, policy, "dashboard")
             self.assertEqual(collect.call_count, polls)
+
+
+DAY = timedelta(days=1)
+
+
+class WhenUsedUp(unittest.TestCase):
+    """used_up_banked: use a reset early when its account ran out and is unlikely to again in time."""
+    setUp = PageRequest.setUp
+    name = "claude-gmail.json"
+
+    def given(self, five=20.0, week=100.0, five_reset=NOW + timedelta(hours=3), week_reset=NOW + 4 * DAY,
+              expires=NOW + 3 * DAY, per_day=10.0, five_outs=0, seen=10, entry=None, row=None, watch=None, at=NOW):
+        """An account seen for `seen` whole days, using per_day % of its week a day."""
+        days = {(NOW - (i + 1) * DAY).strftime("%Y-%m-%d"): [per_day, 24, 24] for i in range(seen)}
+        outs = [[(NOW - (i + 1) * DAY * seen / (five_outs + 1)).isoformat(), NOW.isoformat()] for i in range(five_outs)]
+        self.history = {"accounts": {self.name: {"provider": "claude", "days": days, "five_out": outs}}}
+        iso = lambda t: t.isoformat() if t else None
+        self.state = {
+            "banked": {self.name: {"available": 1, "usable": True, "expires": iso(expires), "observed_at": iso(NOW),
+                                   **(entry or {})}},
+            "usage_cache": {self.name: {"five_used": five, "five_reset": iso(five_reset), "week_used": week,
+                                        "week_reset": iso(week_reset), "limit_reached": False, "source": "live",
+                                        "observed_at": iso(NOW)}},
+            "last_run": {"at": iso(at), "reset_watch": watch or {},
+                         "accounts": [{"name": self.name, "provider": "claude", "enabled": True, **(row or {})}]}}
+        return self
+
+    def due(self, policy=None):
+        return [w for _, _, w in controller.used_up_banked(policy or sample_policy(), self.state, self.history, NOW)]
+
+    def test_a_used_up_week_that_outlasts_the_reset(self):
+        self.assertEqual(self.given().due(), ["weekly"])
+        self.assertEqual(self.given(week=99.0).due(), [])                       # not used up yet
+
+    def test_a_week_likely_to_run_out_again_waits(self):
+        # The new week starts in 4 days; at 20% a day it lasts 5, so until day 9.
+        self.assertEqual(self.given(per_day=20, expires=NOW + 10 * DAY).due(), [])
+        self.assertEqual(self.given(per_day=20, expires=NOW + 8 * DAY).due(), ["weekly"])
+        # At 10% a day a week never runs out before it resets.
+        self.assertEqual(self.given(per_day=10, expires=NOW + 25 * DAY).due(), ["weekly"])
+
+    def test_five_hours_only_when_rare_or_near_the_expiry(self):
+        out = dict(five=100.0, week=40.0)
+        self.assertEqual(self.given(**out, five_outs=5, expires=NOW + 3 * DAY).due(), [])        # every other day
+        self.assertEqual(self.given(**out, five_outs=5, expires=NOW + 1 * DAY).due(), ["five_hour"])
+        self.assertEqual(self.given(**out, five_outs=1, expires=NOW + 5 * DAY).due(), ["five_hour"])
+
+    def test_a_week_used_up_decides_over_the_five_hours(self):
+        self.assertEqual(self.given(five=100.0, per_day=20, expires=NOW + 10 * DAY).due(), [])
+
+    def test_not_when_it_resets_by_itself_soon(self):
+        soon = NOW + timedelta(minutes=29)
+        self.assertEqual(self.given(five=100.0, week=40.0, five_reset=soon, expires=NOW + DAY).due(), [])
+        self.assertEqual(self.given(week_reset=NOW + timedelta(hours=11), expires=NOW + 3 * DAY).due(), [])
+        self.assertEqual(self.given(week_reset=NOW + timedelta(hours=11), expires=NOW + timedelta(hours=10)).due(), ["weekly"])
+
+    def test_what_it_leaves_alone(self):
+        for more in ({"seen": 2}, {"seen": 0}, {"row": {"enabled": False}}, {"entry": {"available": 0}},
+                     {"entry": {"clears": ["five_hour"]}}, {"expires": None}, {"expires": NOW}, {"week_reset": None},
+                     {"watch": {"claude": {"pending": {"key": "x"}}}}, {"at": NOW - timedelta(minutes=16)}):
+            with self.subTest(more):
+                self.assertEqual(self.given(**more).due(), [])
+        for option in ("banked-auto-use", "controller"):
+            policy = sample_policy()
+            policy_mod.set_switch(policy, option, False)
+            self.assertEqual(self.given().due(policy), [])
+        self.given().state["last_run"]["accounts"] = []
+        self.assertEqual(self.due(), [])
+
+    def test_a_monthly_plan_counts_by_the_month(self):
+        month = NOW + 20 * DAY
+        both = dict(five=100.0, five_reset=month, week_reset=month)
+        self.assertEqual(self.given(**both, per_day=5, expires=NOW + 45 * DAY).due(), [])      # out again on day 40
+        self.assertEqual(self.given(**both, per_day=5, expires=NOW + 30 * DAY).due(), ["weekly"])
+
+    def spend(self, answers, **more):
+        self.given(**{"expires": EXPIRY, **more})
+        controller.save_state(self.state)
+        self.api = FakeAPI(answers)
+        with mock.patch.object(controller, "now_utc", return_value=NOW), \
+                mock.patch.object(cli.history, "load", return_value=self.history):
+            cli.use_expiring_banked(sample_policy(), self.api)
+            cli.use_expiring_banked(sample_policy(), self.api)       # the next run
+        return controller.load_state(), [c["method"] for c in self.api.calls].count("POST")
+
+    def answers(self, week, result=(200, {"result": "reset"})):
+        found = CLAUDE_ANSWERS(result)
+        body = copy.deepcopy(CLAUDE_USAGE)
+        body["seven_day"]["utilization"] = week
+        found[("GET", banked.CLAUDE_API + "/api/oauth/usage")] = (200, body)
+        return found
+
+    def test_spent_once_and_said(self):
+        state, posts = self.spend(self.answers(100.0))
+        result = state["banked_results"][self.name]
+        self.assertEqual((posts, result["spent"], result["auto"]), (1, True, True))
+        self.assertEqual(result["text"], "Used automatically, as the week was used up: limits reset.")
+        self.assertEqual(self.api.cooldowns, ["1"])
+
+    def test_asks_again_first_and_a_refusal_leaves_the_use_before_expiry(self):
+        for answers, posts in ((self.answers(3.0), 0), (self.answers(100.0, (200, {"result": "not_limited"})), 1)):
+            state, sent = self.spend(answers)
+            self.assertEqual(sent, posts)
+            self.assertNotIn(self.name, state.get("banked_results", {}))     # nothing to report
+            self.assertNotIn(self.name, state.get("banked_auto", {}))
+            self.assertGreater(datetime.fromisoformat(state["banked_early"][self.name]), NOW + timedelta(hours=5))
+            self.assertEqual(controller.expiring_banked(sample_policy(), state, EXPIRY - timedelta(seconds=50),
+                                                        controller.BANKED_USE_BEFORE), [(self.name, EXPIRES)])
+
+
+class AccountPace(unittest.TestCase):
+    def test_hours_use_and_run_outs_are_counted_once(self):
+        h, account = {}, mock.Mock(provider="claude")
+        account.name = "a.json"
+        def see(hours, week, five, five_reset):
+            account.usage = mock.Mock(week_used=week, week_reset=NOW + 5 * DAY, five_used=five, five_reset=five_reset)
+            history.record(h, [account], NOW + timedelta(hours=hours))
+        one, two = NOW + timedelta(hours=5), NOW + timedelta(hours=10)
+        see(0, 10, 50, one); see(0.1, 12, 100, one); see(1, 12, 100, one + timedelta(seconds=2)); see(6, 20, 100, two)
+        see(7, 100, 100, two)                                                        # the week ran out: not usable
+        pace = history.pace(h, "a.json", NOW + timedelta(hours=7))
+        self.assertEqual((pace.hours_seen, len(h["accounts"]["a.json"]["five_out"])), (4, 2))
+        self.assertAlmostEqual(pace.week_per_day, 90 / 3 * 24)
+        self.assertAlmostEqual(pace.five_outs_per_day, 2 / 3 * 24)
+        self.assertEqual(history.pace({}, "b.json", NOW), history.Pace())
 
 
 class Reminders(unittest.TestCase):
