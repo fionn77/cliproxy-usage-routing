@@ -46,6 +46,8 @@ systemctl --user enable --now cliproxy-usage.timer
 systemctl --user restart cliproxy-usage.timer
 systemctl --user enable cliproxy-usage.path
 systemctl --user restart cliproxy-usage.path
+# Live updates, if chosen on the page, keep running: start them again with this code.
+systemctl --user try-restart cliproxy-usage-live.service
 # MCP endpoint for agents: only when CLIPROXY_MCP=1 (see docs/REFERENCE.md, "MCP server").
 if [ "$(setting CLIPROXY_MCP 0)" = 1 ]; then
     systemctl --user enable cliproxy-usage-mcp.service
