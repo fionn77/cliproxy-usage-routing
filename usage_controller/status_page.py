@@ -462,6 +462,13 @@ def enable_view(result: dict | None) -> dict | None:
     return {"result": result.get("text") or "", "ok": bool(result.get("ok")), "nonce": result.get("nonce") or ""}
 
 
+def limits_url(value: str) -> str:
+    """Where other programs may set limits (mcp_server.set_limit): a path on the proxy's
+    own address or a web address, "" when they may only read."""
+    value = value.strip().rstrip("/")
+    return value if value.startswith(("/", "http://", "https://")) and not value.startswith("//") else ""
+
+
 def build(report: dict, policy: dict, settings_source: str) -> dict:
     now = datetime.fromisoformat(report["at"])
     names = {row["name"]: display_name(row) for row in report["accounts"]}
@@ -568,6 +575,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                                                           policy_mod.until_field(alias, window))]),
         "settings_source": settings_source,
         "options": options(policy, report.get("session_hold")),
+        "limits_url": limits_url(os.environ.get("CLIPROXY_LIMITS_URL", "")),
         "limit_fields": limit_fields(policy),
         "providers": providers,
         "errors": [scrub(e, names) for e in report.get("errors", [])],

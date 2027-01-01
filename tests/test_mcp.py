@@ -376,7 +376,7 @@ class Tools(unittest.TestCase):
         self.assertTrue(call("use_only", {})["result"]["isError"])
 
 
-class Http(unittest.TestCase):
+class Served(unittest.TestCase):
     def setUp(self):
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), mcp_server.Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -394,6 +394,8 @@ class Http(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read()
 
+
+class Http(Served):
     def test_post_ping_notification_and_origin(self):
         status, body = self.post({"jsonrpc": "2.0", "id": 7, "method": "ping"})
         self.assertEqual((status, json.loads(body)), (200, {"jsonrpc": "2.0", "id": 7, "result": {}}))
@@ -403,3 +405,71 @@ class Http(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(self.url, timeout=5)
         self.assertEqual(ctx.exception.code, 405)
+
+
+class SetLimit(Served):
+    """POST /limit, the way a desktop panel sets a limit."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.status = Path(tmp.name) / "status.json"
+        self.policy, self.api = sample_policy(), mock.Mock()
+        self.policy["limits"]["claude-work"]["five_hour"] = {"enabled": True, "min_remaining_pct": 15}
+        self.show(True, 30)
+        for patcher in (mock.patch.object(mcp_server.status_page, "STATUS_PATH", self.status),
+                        mock.patch.object(mcp_server, "_load_policy", lambda: self.policy),
+                        mock.patch.object(mcp_server, "APPLY_WAIT_SECONDS", 0.3),
+                        mock.patch.object(settings, "Management", lambda: self.api),
+                        mock.patch.object(settings.policy_mod, "save")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.url = self.url.replace("/mcp", "/limit")
+
+    def show(self, on, value):
+        self.status.write_text(json.dumps({"providers": [{"accounts": [
+            {"account": "claude-work", "five_limit": {"on": on, "value": value}}]}]}))
+
+    def ask(self, percent, headers=None, **more):
+        code, body = self.post({"account": "claude-work", "window": "five_hour", "percent": percent, **more}, headers)
+        return code, json.loads(body)
+
+    def test_sets_and_removes_one_fixed_limit(self):
+        self.assertEqual(self.ask(30), (200, {"saved": True, "applied": True}))
+        five = self.policy["limits"]["claude-work"]["five_hour"]
+        self.assertEqual((five["enabled"], five["min_remaining_pct"]), (True, 30))
+        self.assertEqual(self.api.patch_plugin_config.call_args.args[1],
+                         {"limit_claude_work_five_hour": True, "limit_claude_work_five_hour_pct": 30})
+        self.assertEqual(self.ask(None), (200, {"saved": True, "applied": False}))  # still shown as 30%
+        self.show(False, 30)
+        self.assertEqual(self.ask(None), (200, {"saved": True, "applied": True}))
+        self.assertEqual(self.api.patch_plugin_config.call_args.args[1], {"limit_claude_work_five_hour": False})
+
+    def test_wrong_requests_change_nothing(self):
+        for more in ({"percent": 101}, {"percent": -1}, {"percent": True}, {"percent": "30"}, {"percent": 1.5},
+                     {"account": "nobody"}, {"account": "claude"}, {"account": ["claude-work"]},
+                     {"window": "monthly"}, {"window": None}, {"pace": True}):
+            with self.subTest(more):
+                code, body = self.ask(**{"percent": 30, **more}) if "percent" not in more else self.ask(**more)
+                self.assertEqual(code, 400, body)
+        self.assertEqual(self.post([1])[0], 400)
+        self.assertEqual(self.ask(30, {"Origin": "https://evil.example"})[0], 403)
+        self.api.patch_plugin_config.assert_not_called()
+
+    def test_a_refusing_proxy_is_said_without_details(self):
+        self.api.patch_plugin_config.side_effect = RuntimeError("secret detail")
+        code, body = self.ask(30)
+        self.assertEqual((code, body), (502, {"error": "the proxy did not save the limit"}))
+
+    def test_a_temporary_setting_keeps_it_at_its_end(self):
+        until = "2099-01-01T06:00+00:00"
+        settings.apply_limit(self.policy, "claude-work", "five_hour", {"min_remaining_pct": 50}, self.api, until=until)
+        self.ask(30)
+        settings.end_temporary(self.policy, datetime(2099, 1, 1, 6, 1, tzinfo=timezone.utc), self.api)
+        self.assertEqual(self.policy["limits"]["claude-work"]["five_hour"]["min_remaining_pct"], 30)
+
+    def test_only_usable_addresses_are_offered(self):
+        for value, want in (("/usage-mcp/", "/usage-mcp"), ("http://127.0.0.1:8318", "http://127.0.0.1:8318"),
+                            ("", ""), ("//evil.example", ""), ("javascript:1", "")):
+            self.assertEqual(mcp_server.status_page.limits_url(value), want)

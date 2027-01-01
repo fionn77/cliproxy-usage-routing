@@ -232,24 +232,56 @@ func TestStoppedAccountShowsLimit(t *testing.T) {
 	}
 }
 
-func TestPaceGapStripes(t *testing.T) {
-	at := func(v float64) paceView { return paceView{TimeLeft: &v} }
-	if g := gap(33, at(12.2)); g == nil || g.Over || g.From != 12 || g.Size != 21 {
-		t.Fatalf("under pace: %+v", g)
+func TestReserveIsTheFillBelowTheFloor(t *testing.T) {
+	for _, c := range []struct{ w, floor, want int }{{54, 10, 10}, {8, 10, 8}, {-1, 10, 0}, {100, 0, 0}, {40, -3, 0}} {
+		if got := reserve(c.w, c.floor); got != c.want {
+			t.Errorf("reserve(%d, %d) = %d, want %d", c.w, c.floor, got, c.want)
+		}
 	}
-	if g := gap(6, at(71.5)); g == nil || !g.Over || g.From != 6 || g.Size != 66 {
-		t.Fatalf("over pace: %+v", g)
-	}
-	if gap(40, at(40.2)) != nil || gap(80, at(81)) != nil || gap(-1, at(50)) != nil || gap(50, paceView{}) != nil {
-		t.Fatal("stripes shown on pace, without data or without a pace point")
+	timeLeft := 60.0
+	pace := paceView{TimeLeft: &timeLeft}
+	for _, c := range []struct {
+		l    limitControl
+		p    paceView
+		want int
+	}{
+		{limitControl{Value: 50}, pace, 0},
+		{limitControl{On: true, Value: 50}, pace, 50},
+		{limitControl{On: true, Value: 50, Pace: true, PacePct: 5}, pace, 55},
+		{limitControl{On: true, Value: 70, Pace: true, PacePct: 5}, pace, 70},
+		{limitControl{On: true, Value: 50, Pace: true, PacePct: 5, Until: "2026-10-16T07:00+00:00"}, pace, 50},
+		{limitControl{Pace: true, PacePct: 5}, paceView{}, 0},
+	} {
+		if got := floor(c.l, c.p); got != c.want {
+			t.Errorf("floor(%+v) = %d, want %d", c.l, got, c.want)
+		}
 	}
 }
 
-func TestReserveIsTheFillBelowTheLimit(t *testing.T) {
-	for _, c := range []struct{ w, limit, want int }{{54, 10, 10}, {8, 10, 8}, {-1, 10, 0}, {100, 0, 0}} {
-		if got := reserve(c.w, c.limit); got != c.want {
-			t.Errorf("reserve(%d, %d) = %d, want %d", c.w, c.limit, got, c.want)
+func TestNumberIsWhatTheLimitLeavesToUse(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	five, week, time5 := 91.0, 85.0, 62.0
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano),
+		Providers: []provider{{Name: "claude", Accounts: []account{{Account: "a", Enabled: true,
+			FivePace: paceView{TimeLeft: &time5}, FivePct: &five, WeekPct: &week,
+			FiveLimit: limitControl{Field: "f", PctField: "fp", On: true, Value: 50},
+			WeekLimit: limitControl{Field: "w", PctField: "wp", Value: 15}}}}}})
+	out := string(render(loadStatus(path, now)))
+	for _, want := range []string{
+		`<small class="held"><span class="held-n">50</span>% held back<span class="dot"> · </span></small><span class="usable">41</span>%`,
+		`<small class="held" hidden><span class="held-n">0</span>% held back<span class="dot"> · </span></small><span class="usable">85</span>%`,
+		`<div class="even" style="left:62%"`, `<div class="reserve" style="width:50%">`,
+		`<div class="mark" style="left:50%"`, `<div class="mark off" style="left:0%"`,
+		`class="limit-slider off" type="range" min="0" max="100" step="1" value="0"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
 		}
+	}
+	if strings.Count(out, `class="even"`) != 1 {
+		t.Error("an even pace line without a known reset")
+	}
+	if strings.Contains(out, "repeating-linear-gradient") {
+		t.Error("stripes are back")
 	}
 }
 

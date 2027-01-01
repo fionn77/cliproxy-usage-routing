@@ -9,6 +9,9 @@ it never returns credentials, auth file names or e-mail addresses.
 Run on loopback (`cliproxy-usage mcp`) and publish it to your own devices
 only, for example with Tailscale Serve on a port your tailnet policy limits
 to them. Requests carrying an Origin header (browsers) are refused.
+
+POST .../limit is not MCP: it sets one account's fixed limit for a program the
+user works in directly, such as a desktop panel (set_limit).
 """
 from __future__ import annotations
 
@@ -497,6 +500,44 @@ def _asked(policy: dict, args: dict) -> bool:
     return extend
 
 
+# --- A limit set by hand in another program -----------------------------------
+
+def _limit_shown(alias: str, window: str, percent: int | None) -> bool:
+    """The status file already has this limit, so the controller applied it."""
+    row = _account_row(alias) or {}
+    limit = row.get("five_limit" if window == "five_hour" else "week_limit") or {}
+    return bool(limit.get("on")) == (percent is not None) and (percent is None or limit.get("value") == percent)
+
+
+def set_limit(args: dict) -> dict:
+    """{"account", "window", "percent"}: stop that account below percent left, null for no limit.
+    The user's own change, like one on the page: no quoted words and no phone notice, and a
+    temporary setting running meanwhile leaves it alone at its end (end_temporary)."""
+    if not isinstance(args, dict) or set(args) != {"account", "window", "percent"}:
+        raise ValueError("send account, window and percent")
+    alias, window, percent = args["account"], args["window"], args["percent"]
+    if window not in policy_mod.WINDOWS:
+        raise ValueError("window is five_hour or weekly")
+    if percent is not None and (isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 100):
+        raise ValueError("percent is a whole number 0-100, or null for no limit")
+    changes = {"enabled": False} if percent is None else {"enabled": True, "min_remaining_pct": percent}
+    with WRITE_LOCK:
+        policy = _load_policy()
+        if not isinstance(alias, str) or alias not in policy["limits"]:
+            raise ValueError("unknown account")
+        settings.apply_limit(policy, alias, window, changes, note=False)
+    deadline = time.monotonic() + APPLY_WAIT_SECONDS
+    applied = False
+    while not applied and time.monotonic() < deadline:
+        try:
+            applied = _limit_shown(alias, window, percent)
+        except (OSError, ValueError):
+            pass
+        if not applied:
+            time.sleep(0.25)
+    return {"saved": True, "applied": applied}
+
+
 # --- JSON-RPC ----------------------------------------------------------------
 
 def _result(id_, result):
@@ -586,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
         except ValueError:
             return self._send(400, json.dumps(_error(None, -32700, "parse error")).encode())
+        if self.path.partition("?")[0].endswith("/limit"):
+            return self._limit(payload)
         if isinstance(payload, list):
             replies = [r for r in (handle(m) for m in payload) if r is not None]
             out = replies or None
@@ -594,6 +637,16 @@ class Handler(BaseHTTPRequestHandler):
         if out is None:
             return self._send(202)
         self._send(200, json.dumps(out).encode())
+
+    def _limit(self, payload) -> None:
+        try:
+            code, out = 200, set_limit(payload)
+        except ValueError as exc:
+            code, out = 400, {"error": str(exc)}
+        except Exception as exc:                 # the proxy is away or refuses; its text may hold details
+            print(f"limit not saved: {type(exc).__name__}", flush=True)
+            code, out = 502, {"error": "the proxy did not save the limit"}
+        self._send(code, json.dumps(out).encode())
 
     def do_GET(self):
         self.send_response(405)

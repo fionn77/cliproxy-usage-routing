@@ -296,12 +296,14 @@ The orders are stored as `first_choice_<provider>` (5-hour) and
 `=` between accounts sharing one, empty for none. They map to `first_choice`
 and `weekly_choice` in the policy.
 
-Bars are solid for usage left. The stretch between usage left and even pace
-(the share of the window's time still to run) is striped: red on the empty
-track when over pace (used faster than even), in the bar's own colour when
-under pace (usage to spare). Gaps under two
-points are not drawn. The fill below an enabled limit (the reserve the
-account cannot use) is faded and follows the limit line while it is dragged.
+Bars are solid for usage left. The light line marks even pace: the share of
+the window's time still to run, which is what steady use would leave now. The
+red line is the limit. The fill below it is faded, because the account is
+switched off there, and the number beside the bar leaves it out: 91% with a
+limit at 50% reads "50% held back · 41% left". While an account keeps to pace
+its moving floor counts the same way, if it is higher. Both follow the red
+line while it is dragged. Drag it out of the bar's left edge to set a limit
+and back to the edge to remove it, then press Save.
 Hovering over or tapping a bar explains the part under the pointer.
 
 ## Conversation hold
@@ -490,6 +492,8 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
   Each account has `on`, `paused`, `next` (new conversations start here),
   `why` and its `windows` (`five_hour`, `weekly`) with `left` in %,
   `resets_at`, `limit` (null when off), `keep_pace` and `pace_points`.
+  `limits_url` says where a program may set limits, "" for read-only (see
+  [Setting limits from another program](#setting-limits-from-another-program)).
 - **Inline editing on that page.** Each window has its own toggle,
   percentage and Save button; an enabled limit shows a draggable red line.
   The pencil next to a name renames the account. Saves use
@@ -668,6 +672,22 @@ pending put-backs, and replies name an end time they replace.
   `codex mcp add cliproxy-usage --url URL` (with `CODEX_HOME` for each Codex
   home). URL is `http://127.0.0.1:8318/mcp` on the proxy host and the
   published address elsewhere.
+
+### Setting limits from another program
+
+The same service takes `POST .../limit` with `{"account": "claude-home",
+"window": "five_hour", "percent": 30}` (`weekly` for the other window, `null`
+for no limit), so a desktop panel can change a limit without the management
+key. It changes that one fixed limit and nothing else, answers once the
+controller applied it (`{"saved": true, "applied": true}`), and counts as a
+change made by hand: no phone notice, and a temporary setting leaves it alone
+at its end. Like the MCP tools it has no login and refuses browser requests.
+
+It is off for other programs until `CLIPROXY_LIMITS_URL` in the settings file
+says where the service is published: a path on the proxy's own address
+(`/usage-mcp` for the Tailscale Serve example above) or a full address such as
+`http://127.0.0.1:8318`. `usage.json` then carries it as `limits_url`. Whoever
+can reach that address can change limits.
 
 ## Home Assistant (optional): sensors, widgets and phone notifications
 

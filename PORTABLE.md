@@ -109,6 +109,7 @@ confirmed on a fresh install.
 | `HASS_URL` | `http://127.0.0.1:8123` | HA setup script |
 | `CLIPROXY_MCP` | `0` | `install.sh` enables `cliproxy-usage-mcp.service` when `1` |
 | `CLIPROXY_MCP_HOST` / `_PORT` | `127.0.0.1` / `8318` | MCP endpoint (publish it yourself, e.g. Tailscale Serve) |
+| `CLIPROXY_LIMITS_URL` | none (read-only) | where other programs may set limits through that endpoint, a path on the proxy's address or a web address; published in `usage.json` |
 
 Setup hooks (schedule registries, monitoring) go in an untracked
 `local/install-hook.sh`.
@@ -226,3 +227,6 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
   (section 6), `usage.json` beside the page, release packaging
   (`scripts/package-plugin.sh`, `.github/workflows/`) and a clean-machine test
   (`scripts/test-fresh-install.sh`, CI only).
+- 2027-01-01: `POST /limit` on the MCP endpoint sets one fixed limit for a
+  desktop panel; new setting `CLIPROXY_LIMITS_URL` (none: read-only), shown as
+  `limits_url` in `usage.json` (plugin 1.29.0).

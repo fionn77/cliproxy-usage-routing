@@ -33,7 +33,7 @@ func readUsage(t *testing.T, path string, now time.Time) (usageReport, string) {
 func TestUsageJSON(t *testing.T) {
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	five, week := 40.5, 0.0
-	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano), UsageCheckedAt: "2027-01-01T11:59:00Z",
+	path := writeStatus(t, status{At: now.Format(time.RFC3339Nano), UsageCheckedAt: "2027-01-01T11:59:00Z", LimitsURL: "/usage-mcp",
 		ConfigJSON: `{"private":"config"}`, Providers: []provider{{Name: "claude", Accounts: []account{
 			{Account: "claude-work", Enabled: true, Preferred: true, FivePct: &five, FiveISO: "2027-01-01T14:00:00Z",
 				FiveLimit: limitControl{On: true, Value: 0, Pace: true, PacePct: 5},
@@ -43,6 +43,9 @@ func TestUsageJSON(t *testing.T) {
 	out, body := readUsage(t, path, now)
 	if out.Schema != 1 || out.Checked != "2027-01-01T11:59:00Z" || out.Stale || out.Problem != "" || len(out.Providers) != 1 {
 		t.Fatalf("bad report: %s", body)
+	}
+	if out.LimitsURL != "/usage-mcp" {
+		t.Errorf("limits_url is %q", out.LimitsURL)
 	}
 	a := out.Providers[0].Accounts
 	if !a[0].On || !a[0].Next || a[0].Paused || !a[1].On || !a[1].Paused || a[1].Why != "weekly limit; back soon" || a[2].On {

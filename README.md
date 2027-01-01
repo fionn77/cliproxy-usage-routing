@@ -125,7 +125,9 @@ Then remove the plugin in the dashboard. Your settings stay in
 
 - **Who can see it:** the proxy doesn't ask for a key on plugin pages. Anyone
   who can reach the proxy's port can see account names, percentages and
-  limits, but not change them. Keep the port on your own network.
+  limits, but not change them. Keep the port on your own network. Changing
+  limits without the key, from agents or a desktop panel, needs the optional
+  MCP server and is off by default.
 - **What it sends:** usage requests to Anthropic and OpenAI, through your
   proxy and with the accounts signed in there. The optional reset watch, off
   by default, also reads public tracker sites.

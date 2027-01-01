@@ -17,9 +17,10 @@ const (
 
 type usageReport struct {
 	Schema    int             `json:"schema"`
-	Checked   string          `json:"checked"` // when usage was last read, "" for never
-	Stale     bool            `json:"stale"`   // the controller seems to have stopped
-	Problem   string          `json:"problem"` // why there is no usage, "" when there is
+	Checked   string          `json:"checked"`    // when usage was last read, "" for never
+	Stale     bool            `json:"stale"`      // the controller seems to have stopped
+	Problem   string          `json:"problem"`    // why there is no usage, "" when there is
+	LimitsURL string          `json:"limits_url"` // POST URL/limit sets a limit, "" when read-only
 	Providers []usageProvider `json:"providers"`
 }
 
@@ -52,6 +53,7 @@ func usageOf(v view) usageReport {
 		return out
 	}
 	out.Checked = v.Status.UsageCheckedAt
+	out.LimitsURL = v.Status.LimitsURL
 	for _, p := range v.Status.Providers {
 		provider := usageProvider{ID: p.Name, Accounts: []usageAccount{}}
 		for _, a := range p.Accounts {
