@@ -69,6 +69,12 @@ DEFAULTS = {
         # Use a banked reset by itself one minute before it would expire
         # unused (controller.expiring_banked).
         "banked_auto_use": {"enabled": True},
+        # Start each account's 5-hour window with a tiny message
+        # (start_windows.py). when: "idle" (whenever none is running) or
+        # "daily" (once a day at `time`, HH:MM in the controller's zone).
+        # models: the smallest one per provider, its effort in brackets.
+        "start_windows": {"enabled": True, "when": "idle", "time": "07:00",
+                          "models": {"claude": "claude-haiku-5-5(low)", "codex": "gpt-6-luna(low)"}},
         # Early resets announced on X, read from free community trackers
         # (reset_watch.py). sources: per provider, catalog names or URLs, the
         # first is the main one; every one is checked each check_minutes
@@ -121,6 +127,7 @@ OPTIONS = {
     "reset-watch": "reset_watch",
     "session-hold": "session_hold",
     "banked-auto-use": "banked_auto_use",
+    "start-windows": "start_windows",
 }
 
 
@@ -157,6 +164,9 @@ DASHBOARD_FIELDS = {
     "reset_watch": ("rules", "reset_watch", "enabled"),
     "reset_watch_spend_reserve": ("rules", "reset_watch", "spend_reserve"),
     "banked_auto_use": ("rules", "banked_auto_use", "enabled"),
+    "start_windows": ("rules", "start_windows", "enabled"),
+    "start_windows_when": ("rules", "start_windows", "when"),
+    "start_windows_time": ("rules", "start_windows", "time"),
     "reset_sources_claude": ("rules", "reset_watch", "sources", "claude"),
     "reset_sources_codex": ("rules", "reset_watch", "sources", "codex"),
     "reset_watch_claude_minutes": ("rules", "reset_watch", "check_minutes", "claude"),
@@ -170,6 +180,7 @@ DASHBOARD_LIMITS = {"pct": (0, 100), "minutes": (0, 1440),
                     "reset_watch_claude_minutes": (0, 60), "reset_watch_codex_minutes": (0, 60)}
 
 
+START_WHEN = ("idle", "daily")
 WINDOWS = ("five_hour", "weekly")
 WINDOW_SECONDS = {"five_hour": 5 * 3600, "weekly": 7 * 24 * 3600}
 # How far over an even pace an account may be (percentage points of the
@@ -331,6 +342,10 @@ def _coerce(field: str, value):
         return join_tiers(split_tiers(value)) if isinstance(value, str) else None
     if field.startswith("order_mode_"):
         return value if value in ORDER_MODES else None
+    if field == "start_windows_when":
+        return value if value in START_WHEN else None
+    if field == "start_windows_time":
+        return value if isinstance(value, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value) else None
     if field.startswith("reset_sources_"):
         if not isinstance(value, str):
             return None
@@ -478,6 +493,13 @@ def validate(policy: dict) -> None:
     for name in OPTIONS.values():
         if name and not isinstance(rules.get(name, {}).get("enabled"), bool):
             raise ValueError(f"rules.{name}.enabled must be true or false")
+    start = rules["start_windows"]
+    if _coerce("start_windows_when", start.get("when")) is None:
+        raise ValueError("rules.start_windows.when must be idle or daily")
+    if _coerce("start_windows_time", start.get("time")) is None:
+        raise ValueError("rules.start_windows.time must be a time of day, HH:MM")
+    if not isinstance(start.get("models"), dict) or not all(isinstance(m, str) and m for m in start["models"].values()):
+        raise ValueError("rules.start_windows.models must name a model per provider")
     for key in ("preferred", "step", "minimum"):
         if not isinstance(policy["priorities"].get(key), int):
             raise ValueError(f"priorities.{key} must be an integer")

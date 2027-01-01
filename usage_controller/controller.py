@@ -28,6 +28,7 @@ from . import policy as policy_mod
 from . import banked as banked_mod
 from . import reset_watch
 from . import settings
+from . import start_windows
 from . import usage as usage_mod
 from .mgmt import Management, ManagementError
 from .scoring import Account, Usage, decide, only_holds, over_limit
@@ -483,6 +484,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
         state["fetch"] = poll_state.get("fetch", {})
         state["usage_cache"] = {**state.get("usage_cache", {}), **poll_state.get("usage_cache", {})}
         state["banked"] = {**state.get("banked", {}), **poll_state.get("banked", {})}
+        state["window_starts"] = poll_state.get("window_starts", {})
         state["usage_checked_at"] = poll_state["usage_checked_at"]
         state["usage_refresh_request"] = poll_state["usage_refresh_request"]
     api = api or Management(timeout=policy["fetch"]["timeout_seconds"])
@@ -564,6 +566,7 @@ def cycle(policy: dict, dry_run: bool, now: datetime | None = None, api: Managem
                      "used_up": r["used_up"]} for p, r in only.items()},
         "only_ended": only_ended,
         "temporary_ended": ended,
+        "start_windows": start_windows.problems(policy, state, {a.name: a.alias for a in accounts if a.alias}, now),
         "session_hold": {**state.get("session_hold", {}), "changed": hold_change},
         # Changed readings, so a late stop can be traced in the journal afterwards.
         "usage_changes": [f"{a.alias or a.name} 5h {left[0]}% left, week {left[1]}% left ({a.usage.source})"

@@ -78,6 +78,11 @@ class Management:
     def set_priority(self, name: str, priority: int) -> None:
         self._request("PATCH", "/credentials/fields", {"name": name, "priority": int(priority)})
 
+    def send_tiny(self, name: str, model: str) -> None:
+        """The proxy's account check: a one-word message through this account.
+        The answer describes the credential, so nothing of it is kept."""
+        self._request("POST", "/credentials/verify", {"name": name, "model": model})
+
     def reset_cooldown(self, auth_index: str) -> None:
         """Clear the proxy's routing cooldown for an account (after a banked reset)."""
         self._request("POST", "/routing/cooldown/reset", {"auth_index": auth_index})

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from . import controller
 from . import localtime
 from . import policy as policy_mod
-from . import banked, health, naming, reset_watch, settings, status_page
+from . import banked, health, naming, reset_watch, settings, start_windows, status_page
 from .settings import until_value
 from . import usage as usage_mod
 from .mgmt import Management, ManagementError
@@ -55,6 +55,9 @@ def options_summary(policy: dict) -> list[str]:
         f" idle {rules['session_hold']['minutes']}m; every provider)",
         f"banked-auto-use       {on(rules['banked_auto_use']['enabled'])}  (use a banked reset one minute before it"
         f" expires)",
+        f"start-windows         {on(rules['start_windows']['enabled'])}  (start 5-hour windows with a tiny message, "
+        + (f"every day at {rules['start_windows']['time']})" if rules["start_windows"]["when"] == "daily"
+           else "whenever none is running)"),
         f"account limits        {limits}  (disable below this % left in 5h or week)",
     ]
 
@@ -458,6 +461,8 @@ def run_cycle(args, policy, source):
         api = Management(timeout=policy["fetch"]["timeout_seconds"])
         manual = reset_now or policy["usage_refresh_request"] != state.get("usage_refresh_request", 0)
         accounts, notes = controller.collect(api, policy, state, now, record=True, manual=manual)
+        for line in start_windows.run(api, policy, state, accounts, now):
+            print(f"start windows: {line}")
         observations = {a.name: (a.usage, notes.get(a.name)) for a in accounts}
         state["usage_checked_at"] = now.isoformat()
         state["usage_refresh_request"] = policy["usage_refresh_request"]

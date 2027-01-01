@@ -142,7 +142,17 @@ def _ttl_text(ttl: str) -> str:
     return f"{minutes / 60:g} h" if minutes >= 60 and minutes % 60 == 0 else f"{minutes:g} min"
 
 
-def options(policy: dict, proxy_hold: dict | None = None) -> list[dict]:
+def _start_detail(rule: dict) -> str:
+    if not rule["enabled"]:
+        return "A window starts with your first message."
+    if rule["when"] == "daily":
+        hour, minute = rule["time"].split(":")
+        return (f"Sends one word to the smallest model, so the first window of the day ends around "
+                f"{(int(hour) + 5) % 24:02d}:{minute}. If one is still running then, once it has ended.")
+    return "Sends one word to the smallest model as soon as the last window has ended, day and night."
+
+
+def options(policy: dict, proxy_hold: dict | None = None, start_problems: list | None = None) -> list[dict]:
     rules = policy["rules"]
     head, flap, watch = rules["five_hour_headroom"], rules["anti_flapping"], rules["reset_watch"]
     hold = rules["session_hold"]
@@ -184,6 +194,10 @@ def options(policy: dict, proxy_hold: dict | None = None) -> list[dict]:
          "on": rules["banked_auto_use"]["enabled"],
          "detail": "One minute before a banked reset would expire unused, it is used automatically. "
                    "Some only work while the account is at its limit."},
+        {"field": "start_windows", "label": "Start 5-hour windows", "on": rules["start_windows"]["enabled"],
+         "detail": _start_detail(rules["start_windows"]),
+         "start": {"when": rules["start_windows"]["when"], "time": rules["start_windows"]["time"]},
+         "note": " ".join(start_problems or [])},
     ]
 
 
@@ -574,7 +588,7 @@ def build(report: dict, policy: dict, settings_source: str) -> dict:
                                                           policy_mod.pace_pct_field(alias, window),
                                                           policy_mod.until_field(alias, window))]),
         "settings_source": settings_source,
-        "options": options(policy, report.get("session_hold")),
+        "options": options(policy, report.get("session_hold"), report.get("start_windows")),
         "limits_url": limits_url(os.environ.get("CLIPROXY_LIMITS_URL", "")),
         "limit_fields": limit_fields(policy),
         "providers": providers,

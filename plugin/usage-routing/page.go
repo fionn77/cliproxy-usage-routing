@@ -36,6 +36,13 @@ type option struct {
 	Inputs  []optionInput   `json:"inputs"`
 	Sources []optionSources `json:"sources"`
 	Note    string          `json:"note"`
+	Start   *startRule      `json:"start"`
+}
+
+// startRule is when 5-hour windows are started: idle or daily at a time.
+type startRule struct {
+	When string `json:"when"`
+	Time string `json:"time"`
 }
 
 // optionSources lists the sites a rule reads for one provider, e.g. the
@@ -382,7 +389,7 @@ function loadEdits(){try{var h=JSON.parse(sessionStorage.getItem(EDITS_KEY)||'')
 function currentConfig(){try{return JSON.parse(document.getElementById('status-content').dataset.config||'{}');}catch(e){return {};}}
 var NAMES={controller:'Controller',usage_refresh_seconds:'Usage updates',expiring_weekly_first:'Expiring weekly first',five_hour_headroom:'5-hour headroom',
 five_hour_min_remaining_pct:'5-hour headroom %',five_hour_reset_grace_minutes:'5-hour headroom grace',anti_flapping:'Anti-flapping',anti_flapping_margin_pct:'Anti-flapping margin',
-anti_flapping_min_interval_minutes:'Anti-flapping interval',session_hold:'Conversation hold',session_hold_minutes:'Conversation hold minutes',reset_overrides:'Reset overrides',reset_watch:'Reset watch',reset_watch_spend_reserve:'Spend held-back usage',banked_auto_use:'Use banked resets before they expire',
+anti_flapping_min_interval_minutes:'Anti-flapping interval',session_hold:'Conversation hold',session_hold_minutes:'Conversation hold minutes',reset_overrides:'Reset overrides',reset_watch:'Reset watch',reset_watch_spend_reserve:'Spend held-back usage',banked_auto_use:'Use banked resets before they expire',start_windows:'Start 5-hour windows',start_windows_when:'When 5-hour windows start',start_windows_time:'Time to start 5-hour windows',
 reset_watch_codex_minutes:'Reset watch: Codex checks',reset_watch_claude_minutes:'Reset watch: Claude checks'};
 function cap(t){return t.charAt(0).toUpperCase()+t.slice(1);}
 function describe(values){var f=Object.keys(values),m;
@@ -523,6 +530,10 @@ document.querySelectorAll('.olist').forEach(wireList);
 document.querySelectorAll('button.order-mode').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
 b.addEventListener('click',function(){if(b.getAttribute('aria-pressed')==='true'){return;}var v={};v[b.dataset.modeField]=b.dataset.mode;
 save(v,function(){b.parentNode.querySelectorAll('button.order-mode').forEach(function(o){o.setAttribute('aria-pressed',String(o===b));});});});});
+document.querySelectorAll('input.start-time').forEach(function(i){i.disabled=false;if(wired.has(i)){return;}wired.set(i,true);
+function keep(){if(!i.value){i.value=i.dataset.saved;say('Pick the time to start a window.',true);return;}if(i.value===i.dataset.saved){return;}
+var v={start_windows_time:i.value};save(v,function(){i.dataset.saved=v.start_windows_time;});}
+i.addEventListener('blur',keep);i.addEventListener('keydown',function(e){if(e.key==='Enter'){i.blur();}});});
 document.querySelectorAll('button.order-reset').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);
 b.addEventListener('click',function(){var v={};b.dataset.orderFields.split(',').forEach(function(f){v[f]='';});save(v);});});
 document.querySelectorAll('button[data-field]').forEach(function(b){b.disabled=false;if(wired.has(b)){return;}wired.set(b,true);b.addEventListener('click',function(){
@@ -640,6 +651,11 @@ form.setting .actions:not(:has(button:not([hidden]))){display:none}
 form.setting button.reset{display:inline-flex;align-items:center;gap:5px;margin:0;color:var(--ink2)}
 form.setting button.reset svg{width:12px;height:12px}
 form.setting button:hover{border-color:var(--accent)}
+.start{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:8px 0 6px}
+.start-at{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px}
+.start-time{font:inherit;color:var(--ink);background:var(--control);border:1px solid var(--control-border);border-radius:6px;padding:2px 6px}
+.start-time:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.rule p.problem{color:var(--critical)}
 .rule form.setting+p,.rule .site-list p{margin-top:6px;font-size:12px}
 .rule details.sites{position:relative;margin:8px 0 0;padding-top:6px;border-top:1px solid var(--line)}
 .rule details.sites summary{display:flex;align-items:center;gap:5px;list-style:none;font-size:12px;font-weight:600;color:var(--ink2);border-radius:4px;user-select:none}
@@ -883,7 +899,7 @@ body.sorting,body.sorting *{cursor:grabbing!important;user-select:none}
 {{if and (not .Enabled) (not .Stopped)}}{{template "access" .}}{{else if or .Stopped .Note (eq .Class "cooling")}}<div class="foot">{{if .Stopped}}<span>{{if .OnlyHeld}}Paused while another account is used only{{else}}Paused at limit{{end}}</span>{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{else if eq .Class "cooling"}}{{range .Reasons}}<span class="why">{{.}}</span>{{end}}{{end}}{{if .Note}}<span class="why">{{.Note}}</span>{{end}}</div>{{end}}
 </section>{{end}}</div></div>{{end}}
 <details id="routing-settings" class="routing-settings"><summary>Routing settings <span class="settings-hint">Account selection and switching rules</span></summary>
-<div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{if .Sources}}<details class="sites"><summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Tracker sites<span class="count">{{siteCount .Sources}}</span></summary><div class="site-list">{{range .Sources}}<div class="site-group{{if .Off}} off{{end}}"><span class="who">{{.Provider}}{{if .Off}} · off{{end}}</span>{{range .Sites}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}</div>{{end}}{{with .Note}}<p>{{.}}</p>{{end}}</div></details>{{else}}{{with .Note}}<p>{{.}}</p>{{end}}{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>
+<div class="rules">{{range .Options}}<div data-key="{{.Label}}" class="rule {{if .On}}on{{else}}off{{end}}"><div class="top"><span>{{.Label}}</span>{{if .Field}}<button type="button" class="state" data-field="{{.Field}}" aria-pressed="{{.On}}" aria-label="{{.Label}}" disabled>{{if .On}}On{{else}}Off{{end}}</button>{{else}}<span class="state">{{if .On}}On{{else}}Off{{end}}</span>{{end}}</div>{{if .Inputs}}<form class="setting" data-key="{{.Label}} settings">{{range .Inputs}}<span>{{.Before}}</span> <span class="num"><input type="number" data-field="{{.Field}}" data-saved="{{.Value}}" data-default="{{.Default}}" value="{{.Value}}" min="{{.Min}}" max="{{.Max}}" step="1" aria-label="{{.Before}} … {{.After}}" disabled>{{.After}}</span> {{end}}<span class="actions"><button type="submit" hidden disabled>Save</button><button type="button" class="reset" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Reset to default</button></span></form>{{if .Sources}}<details class="sites"><summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Tracker sites<span class="count">{{siteCount .Sources}}</span></summary><div class="site-list">{{range .Sources}}<div class="site-group{{if .Off}} off{{end}}"><span class="who">{{.Provider}}{{if .Off}} · off{{end}}</span>{{range .Sites}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}</div>{{end}}{{with .Note}}<p>{{.}}</p>{{end}}</div></details>{{else}}{{with .Note}}<p>{{.}}</p>{{end}}{{end}}{{else if .Start}}{{if .On}}<div class="start" data-key="start"><span class="seg" role="group" aria-label="When to start a window"><button type="button" class="order-mode" data-mode-field="start_windows_when" data-mode="idle" aria-pressed="{{eq .Start.When "idle"}}" disabled>Always</button><button type="button" class="order-mode" data-mode-field="start_windows_when" data-mode="daily" aria-pressed="{{eq .Start.When "daily"}}" disabled>At a time</button></span>{{if eq .Start.When "daily"}}<label class="start-at">Every day at <input type="time" class="start-time" step="60" value="{{.Start.Time}}" data-saved="{{.Start.Time}}" required disabled></label>{{end}}</div>{{end}}<p>{{.Detail}}</p>{{with .Note}}<p class="problem">{{.}}</p>{{end}}{{else}}<p>{{.Detail}}</p>{{end}}</div>{{end}}</div>
 </details>
 <details id="table-view"><summary>Table view</summary>{{range .Providers}}<div class="wrap" data-key="{{.Name}}"><table><caption class="sub" style="text-align:left;text-transform:capitalize">{{.Name}}</caption>
 <tr><th>Account</th><th class="r">Limit</th><th class="r">Priority</th><th>Class</th><th class="r">5h left</th><th>5h resets</th><th class="r">Week left</th><th>Week resets</th><th>5h pace</th><th>Weekly pace</th><th>Why</th></tr>

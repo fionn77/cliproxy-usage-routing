@@ -324,6 +324,32 @@ that keep a cache for hours (Codex) would rather hold longer. Changing the
 value rebuilds the proxy's selector, so each open conversation moves to the
 current first account once.
 
+## Start 5-hour windows
+
+A 5-hour window starts with the first message after the last one ended. With
+**Start 5-hour windows** on (`start_windows`, the default), the controller sends
+that message itself, so part of the five hours has already passed when you begin
+and the next reset comes sooner.
+
+- **Always** (`start_windows_when` = `idle`, the default): each
+  account gets its next window as soon as the last one has ended, day and night.
+- **At a time** (`daily`, `start_windows_time`, HH:MM in the controller's time
+  zone): once a day. A window still running then is waited for; a time missed
+  because the controller was off is made up for within five hours.
+
+The message is the proxy's own account check (`POST /credentials/verify`): one
+word, sent through that account only, with the provider's smallest model at low
+effort (`rules.start_windows.models` in the policy file). Its answer is not read.
+It counts towards the account's usage, though hardly measurably, and after a
+weekly reset it may also be the message that starts the new week.
+
+It runs after a usage check, so within a minute or so, and not with Usage updates
+on Manual only. Accounts that are off, paused, cooling down, used up for the week
+or kept at 100% for a set time are left alone, and so are plans without a 5-hour
+window. After a failed message it waits 15 minutes, then twice as long each time
+up to 5 hours, and the card says so. CLI: `disable start-windows`,
+`set start-windows.when daily`, `set start-windows.time 07:00`.
+
 ## Reset watch: early resets announced on X
 
 Providers sometimes reset every subscriber's usage early and say so on X
@@ -447,7 +473,8 @@ flow through `api-call`, so the Usage routing page and the CLI can too.
   `limit_<alias>_weekly[_pct]` with `_pace`, `_pace_pct` and `_pace_until` per window and account (alias with `_` for `-`),
   `expiring_weekly_first`, `five_hour_headroom` and its settings,
   `anti_flapping` and its settings, `reset_overrides`, `reset_watch`,
-  `reset_watch_spend_reserve`, `banked_auto_use`, `reset_watch_<provider>_minutes`,
+  `reset_watch_spend_reserve`, `banked_auto_use`, `start_windows`,
+  `start_windows_when`, `start_windows_time`, `reset_watch_<provider>_minutes`,
   `reset_sources_<provider>`,
   `usage_refresh_seconds` (0/1/15/30/60/120/300; 1 is live), `first_choice_<provider>`, `weekly_choice_<provider>`,
   and the internal `usage_refresh_request`, `rename_account` and

@@ -14,6 +14,7 @@ account before it runs out.
   spend freely until a time you choose.
 - **Running conversations stay put.** Only new ones follow the order, so the
   prompt cache keeps working.
+- **5-hour windows start by themselves**, so the next reset comes sooner.
 - **Clear answers when everything is used up.** Claude Code and Codex show
   their own "limit reached" message with the reset time instead of an error.
 - **Optional extras:** Home Assistant sensors and phone notifications, an MCP
@@ -129,7 +130,9 @@ Then remove the plugin in the dashboard. Your settings stay in
   limits without the key, from agents or a desktop panel, needs the optional
   MCP server and is off by default.
 - **What it sends:** usage requests to Anthropic and OpenAI, through your
-  proxy and with the accounts signed in there. The optional reset watch, off
+  proxy and with the accounts signed in there. To start 5-hour windows it also
+  sends each account one word whenever none is running; that is on by default
+  and has a switch under Routing settings. The optional reset watch, off
   by default, also reads public tracker sites.
 - **Your subscriptions' terms apply.** Check that using several accounts
   through a proxy is allowed for yours.

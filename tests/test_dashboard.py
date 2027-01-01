@@ -349,7 +349,7 @@ class StatusPage(unittest.TestCase):
         self.assertIn("(unnamed account)", text)
         self.assertEqual([o["field"] for o in data["options"]],
                          ["controller", "expiring_weekly_first", "five_hour_headroom", "anti_flapping", "session_hold", "reset_overrides",
-                          "reset_watch", "reset_watch_spend_reserve", "banked_auto_use"])
+                          "reset_watch", "reset_watch_spend_reserve", "banked_auto_use", "start_windows"])
         self.assertEqual(work["five_limit"], {"field": "limit_claude_work_five_hour",
                          "pct_field": "limit_claude_work_five_hour_pct", "on": False, "value": 15,
                           "pace_field": "limit_claude_work_five_hour_pace", "pace": False,

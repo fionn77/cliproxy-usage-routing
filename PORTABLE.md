@@ -230,3 +230,7 @@ plugin changed `plugin/usage-routing/build.sh --install` and a proxy restart.
 - 2027-01-01: `POST /limit` on the MCP endpoint sets one fixed limit for a
   desktop panel; new setting `CLIPROXY_LIMITS_URL` (none: read-only), shown as
   `limits_url` in `usage.json` (plugin 1.29.0).
+- 2027-01-01: Start 5-hour windows (`rules.start_windows`, on by default; plugin
+  1.30.0): a one-word message per account through the proxy's
+  `POST /credentials/verify`. The model names are in the policy file and need
+  changing when a provider retires one. Checked with CLIProxyAPI 8.1.38.

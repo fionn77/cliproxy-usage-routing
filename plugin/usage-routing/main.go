@@ -59,7 +59,7 @@ import (
 const (
 	abiVersion    uint32 = 1
 	schemaVersion        = 6
-	version              = "1.29.0"
+	version              = "1.30.0"
 	statusPath           = "/CLIProxyAPI/usage-status/status.json"
 )
 
@@ -102,6 +102,9 @@ var configFields = []configField{
 	{"session_hold_minutes", "integer", "Conversation hold: a conversation stays on its account while it sends a request at least this often (1-10080 minutes); idle longer, it follows the current priorities. Changing it moves each open conversation to the current first account once."},
 	{"reset_watch", "boolean", "Reset watch: check free public trackers for early usage resets announced on X (no X account or API)."},
 	{"reset_watch_spend_reserve", "boolean", "Reset watch: while a reset is announced, pause the provider's account limits until it lands, so allowance the reset would wipe is used first."},
+	{"start_windows", "boolean", "Start each account's 5-hour window by itself, with one word to the smallest model."},
+	{"start_windows_when", "string", "When to start 5-hour windows: idle (whenever none is running) or daily (once a day at the time below)."},
+	{"start_windows_time", "string", "Time of day for daily, HH:MM in the controller's time zone."},
 	{"banked_auto_use", "boolean", "Use a banked reset automatically one minute before it would expire unused. Some only work while the account is at its limit."},
 	{"reset_watch_codex_minutes", "integer", "Reset watch: check the Codex sources every this many minutes (0-60; 0 skips Codex)."},
 	{"reset_watch_claude_minutes", "integer", "Reset watch: check the Claude sources every this many minutes (0-60; 0 skips Claude)."},

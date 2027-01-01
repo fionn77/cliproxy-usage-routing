@@ -422,3 +422,25 @@ func TestRuleListsItsSitesPerProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestStartWindowsCard(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	card := func(on bool, when, note string) string {
+		path := writeStatus(t, status{At: now.Format(time.RFC3339Nano), Options: []option{{Field: "start_windows",
+			Label: "Start 5-hour windows", On: on, Detail: "Sends one word.", Note: note, Start: &startRule{When: when, Time: "06:30"}}}})
+		return string(render(loadStatus(path, now)))
+	}
+	daily := card(true, "daily", "claude-work: the message failed.")
+	for _, want := range []string{`data-mode="idle" aria-pressed="false"`, `data-mode="daily" aria-pressed="true"`,
+		`class="start-time" step="60" value="06:30"`, `<p class="problem">claude-work: the message failed.</p>`} {
+		if !strings.Contains(daily, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if idle := card(true, "idle", ""); strings.Contains(idle, `class="start-time"`) || strings.Contains(idle, `class="problem"`) {
+		t.Error("a time or a problem shown without one")
+	}
+	if off := card(false, "daily", ""); strings.Contains(off, `data-mode="daily"`) || !strings.Contains(off, "Sends one word.") {
+		t.Error("the choices show while it is off")
+	}
+}
